@@ -150,7 +150,6 @@ velox/
 │   ├── anonymous_broadcast/  # Butterfly mixing network over k messages
 │   ├── bristol_circuit/      # Evaluates any .arith circuit (parser.rs)
 │   ├── btx_setup/            # Batched threshold encryption setup (commitments.rs: shares lifted into the pairing groups)
-│   ├── erc20/                # Private ERC20 transfers with secure comparisons
 │   ├── reveal_probe/         # End-to-end check of the public reveal
 │   └── threshold_mldsa/      # Threshold ML-DSA-44 signing (Quorus): key generation, preprocessing, signing
 │
@@ -158,7 +157,7 @@ velox/
 ├── circuit/                  # The .arith circuit IR (docs/CIRCUIT_FORMAT.md)
 ├── config/                   # The config binary, which generates per-node configuration files
 ├── benchmark/                # AWS benchmarking infrastructure and analysis tools
-├── testdata/                 # Node configurations (testdata/<n>), circuits, erc20 ledgers, party inputs
+├── testdata/                 # Node configurations (testdata/<n>), circuits, party inputs
 ├── scripts/                  # test.sh, test_btx.sh, test_threshold_mldsa.sh, and the bench_*.py benchmarks
 ├── docs/                     # Circuit format, comparison design, and other design notes
 ├── logs/                     # Runtime logs from protocol execution
@@ -175,9 +174,17 @@ run through `scripts/test.sh` (`APP_BIN=<name>`):
 | `anonymous_broadcast` | a butterfly mixing network: `k` messages shuffled anonymously | any (`m61` default) |
 | `bristol_circuit` | any `.arith` circuit, including comparison, ReLU, max/min, truncation and fixed-point gates ([`docs/CIRCUIT_FORMAT.md`](docs/CIRCUIT_FORMAT.md)) | `m61base`, `m31base` |
 | `btx_setup` | the key setup of batched threshold encryption: shares of `τ¹ … τ^{2B}`; with `--delta`, Policharla's indexed variant (shares of `sk·τ^d`, `sk⁻¹·τ^i`, `β`) | any (`bls381` default) |
-| `erc20` | private ERC20 payments: secret balances and amounts, every transfer checked for funds with secure comparisons (`apps/erc20/src/lib.rs`) | `m61base`, `m31base` |
 | `reveal_probe` | an end-to-end check of the public reveal | any |
 | `threshold_mldsa` | threshold ML-DSA-44 signatures (Quorus): the parties make a key and sign `S` messages with `B` signing attempts each; each party checks each FIPS 204 signature with RustCrypto `ml-dsa` ([`docs/threshold_mldsa.md`](docs/threshold_mldsa.md)) | the ML-DSA field `F_q`, `q = 8380417` (fixed) |
+
+### Applications in other repositories
+
+These applications use velox as a git dependency, pinned to one commit. Each
+repository has its own run scripts and benchmarks.
+
+| application | repository |
+|---|---|
+| private ERC20 payments: secret balances and amounts, every transfer checked for funds with secure comparisons (was `apps/erc20`) | [scalable-mpc/private-erc20-payments](https://github.com/scalable-mpc/private-erc20-payments) |
 
 ### Running each application
 
@@ -195,12 +202,7 @@ mkdir -p testdata/10
 ./target/release/config --base_port 15000 --client_base_port 19000 --client_run_port 19500 --NumNodes 10 --blocksize 100 --delay 100 --target testdata/10/ --local true
 ```
 
-Generate anonymous broadcast's inputs as in step 6, and erc20's with the following, which gives each party 100 random values in `[0, 2^20)`:
-
-```bash
-python3 -c "import random
-for i in range(10): open(f'testdata/inputs/erc20_input_{i}.txt', 'w').write(''.join(f'{random.randrange(1 << 20)}\n' for _ in range(100)))"
-```
+Generate anonymous broadcast's inputs as in step 6.
 
 Then run any application:
 
@@ -211,9 +213,6 @@ Then run any application:
 # bristol_circuit (runs when CIRCUIT is set; field m61base by default). The 2nd argument only labels the logs.
 CIRCUIT=testdata/circuits/comparison.arith ./scripts/test.sh 10 cmp 10
 FIELD=m31base CIRCUIT=testdata/circuits/simple_mul.arith ./scripts/test.sh 10 mul 10
-
-# erc20 (m61base or m31base; set FIELD, since test.sh otherwise defaults to m61)
-APP_BIN=erc20 APP_ARG="--ledger testdata/erc20/example.ledger" FIELD=m61base ./scripts/test.sh 10 erc20 10
 
 # reveal_probe (any field)
 APP_BIN=reveal_probe APP_ARG="--values 4" ./scripts/test.sh 10 probe 10
@@ -229,10 +228,8 @@ DELTA=4 ./scripts/test_btx.sh 10 16 10    # indexed variant, delta <= B
 
 Each party reads its inputs from `testdata/inputs/`: `input_<id>.txt` for
 anonymous broadcast, `circuit_input_<id>.txt` for circuits (one number per
-line), and `erc20_input_<id>.txt` for erc20 (its accounts' balances, then the
-amounts of the transfers they send, one number per line). Anonymous broadcast
-and circuits fall back to random inputs when a file is missing, and erc20 falls
-back to zeros. `TESTDIR` (config directory), `TYPE` (build profile, default
+line). Anonymous broadcast and circuits fall back to random inputs when a file
+is missing. `TESTDIR` (config directory), `TYPE` (build profile, default
 `release`) and `FIELD` override the defaults.
 
 Each run finishes within seconds. The syncer writes phase latencies to
@@ -244,7 +241,6 @@ party writes its own log to `logs/party-<i>-...log`, where the results are:
 |---|---|
 | `anonymous_broadcast` | `Broadcast output:` the shuffled messages (also in the syncer's log) |
 | `bristol_circuit` | `Reconstructed <m> output wires:` the circuit's output values |
-| `erc20` | `Erc20: <m> final balances:` every account's balance after the transfers |
 | `reveal_probe` | `reveal_probe: <k> reveals verified` |
 | `btx_setup` | `BtxSetup:` lines with the party's shares (with `DELTA`, of `sk·τ^d`, `sk⁻¹·τ^i` and `β`) and its commitments `g1^(…)`, `g2^(…)` to them |
 | `threshold_mldsa` | `ThresholdMlDsa: public key of 1312 bytes, tr = …` (the same at every party), then `ThresholdMlDsa: message <i>: signature of 2420 bytes … RustCrypto ml-dsa accepts it: true` for each message (or `message <i>: no signature: …` when none of its attempts passes), and `ThresholdMlDsa: <k> of <S> messages signed` |
@@ -252,8 +248,8 @@ party writes its own log to `logs/party-<i>-...log`, where the results are:
 `test.sh` kills the previous run's processes, but its kill list leaves out
 `btx_setup` and `threshold_mldsa`, which only their own scripts kill. If ports are still held, free them
 as in step 9.
-`scripts/bench_ops.py`, `scripts/bench_erc20.py` and
-`scripts/bench_threshold_mldsa.py` benchmark circuits, erc20 and threshold
+`scripts/bench_ops.py` and
+`scripts/bench_threshold_mldsa.py` benchmark circuits and threshold
 ML-DSA on the 10-party configuration.
 
 Secure comparison, truncation and fixed-point multiplication (issue #5) are

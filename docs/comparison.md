@@ -308,7 +308,7 @@ documented in full in [`planner/README.md`](../planner/README.md). In short:
   rounds before preprocessing, which is what sizes the engine's per-depth
   reservations and the edaBit slices.
 - **Every application goes through it.** `anonymous_broadcast`, `btx_setup`,
-  `reveal_probe`, `bristol_circuit` and `erc20` are all `PlannerApplication`s. The
+  `reveal_probe`, `bristol_circuit` and erc20 (now in its own repository) are all `PlannerApplication`s. The
   Planner runs over every protocol field: `Mul`, `Add` and `Reveal` anywhere
   (BTX over BLS12-381, anonymous broadcast over the Fp4 extension), the rest
   over `m61base`/`m31base`, refused by name elsewhere when the plan is
@@ -454,7 +454,8 @@ Two things the harness saw beyond the numbers.
 
 ### An application: private ERC20 payments
 
-[`apps/erc20`](../apps/erc20/src/lib.rs) runs an ERC20 token with secret
+erc20 ([scalable-mpc/private-erc20-payments](https://github.com/scalable-mpc/private-erc20-payments),
+`src/lib.rs`; it was `apps/erc20` here until 2026-12) runs an ERC20 token with secret
 balances and amounts and public senders and receivers. A transfer is two
 comparisons in one op-depth — `[bal_from < amount]` and `[amount < 0]` — then
 `ok = (1 − x)(1 − y)` and `δ = ok · amount`, and a local move of `δ`. A
@@ -464,7 +465,7 @@ epoch starts when a sender has already sent or received in the current one,
 which keeps the result exactly that of running the transfers one by one — so
 an epoch costs **10 rounds at p_bits = 61 and 9 at p_bits = 31**, whatever its width.
 
-`scripts/bench_erc20.py` generates a ledger of `T` transfers per epoch over
+Its `scripts/bench_erc20.py` generates a ledger of `T` transfers per epoch over
 `2T` accounts (senders and receivers disjoint), balances in `[0, 2^20)`, and
 amounts of which ~80 % are funded, ~10 % overdraw and ~10 % are negative;
 runs it on the same 10-party laptop fixture; and checks every party's final

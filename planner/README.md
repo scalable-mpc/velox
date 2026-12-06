@@ -46,8 +46,9 @@ The Planner reads `ProtocolField::MERSENNE_BITS` and `PRIME_MODULUS` at
 runtime and refuses an op by name over a field that cannot run it — when the
 plan is compiled, before preprocessing. Every application in
 the workspace — `anonymous_broadcast`, `btx_setup` (over BLS12-381),
-`reveal_probe`, `bristol_circuit`, `erc20` — is a `PlannerApplication`; none
-implements the engine's `Application` itself.
+`reveal_probe`, `bristol_circuit` — is a `PlannerApplication`; none
+implements the engine's `Application` itself. So is erc20, which is now in
+[scalable-mpc/private-erc20-payments](https://github.com/scalable-mpc/private-erc20-payments).
 
 Contents:
 
