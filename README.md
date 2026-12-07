@@ -139,7 +139,8 @@ velox/
 │
 ├── planner/                  # The Planner: comparison, min/max, truncation, fixed-point ops over the engine
 │   ├── api/                  # engine.rs (the engine's Application trait), application.rs (PlannerApplication, Op)
-│   ├── ops/                  # One file per op: add, mul, reveal, mask_reveal, compare, drelu, max, min, truncate, fixed_mul
+│   ├── ops/                  # One file per op (see "Operations of the Planner"), and the shared steps: drelu.rs (comparison),
+│   │                         # fixed_point.rs (truncation), uniform_mask.rs (masks for non-Mersenne primes)
 │   ├── primitives/           # edaBits, the carry-tree bitwise less-than, Mersenne-prime arithmetic
 │   ├── plan.rs               # Compiles op-depths into engine rounds
 │   ├── planner.rs            # The Application the engine hosts, driving the PlannerApplication
@@ -147,8 +148,8 @@ velox/
 │   └── README.md             # The Planner's API
 │
 ├── apps/                     # Applications, each a PlannerApplication with its own binary (lib.rs + main.rs)
-│   ├── anonymous_broadcast/  # Butterfly mixing network over k messages
-│   └── reveal_probe/         # End-to-end check of the public reveal
+│   ├── anonymous_broadcast/  # Anonymous broadcast: a butterfly mixing network shuffles k secret messages (the paper's application)
+│   └── reveal_probe/         # End-to-end check of Mul and Reveal on the real engine, over any field
 │
 ├── velox/                    # The engine as one dependency for applications: re-exports, CLI arguments, node launch, syncer
 ├── config/                   # The config binary, which generates per-node configuration files
@@ -160,28 +161,63 @@ velox/
 └── images/                   # Project assets (logo, etc.)
 ```
 
+## Operations of the Planner
+
+An application gives the Planner one vector operation for each op-depth
+(`planner::Op`). Each operation is a fixed list of engine batches. The rounds
+below are engine rounds. "Field" is what the field must have: any protocol
+field; a field with uniform masks (a Mersenne prime, or a prime
+`p = 2^a − 2^b + 1`); or a Mersenne prime field (`m61base`, `m31base`,
+`m127base`). The files are in `planner/src/ops/`.
+
+| operation | computes | rounds | field |
+|---|---|---|---|
+| `Add { x, y }` | `x + y`, elementwise | 0 | any |
+| `Mul { x, y }` | `x · y`, elementwise | 1 | any |
+| `Reveal { x }` | opens `x` to every party | 1 | any |
+| `MaskReveal { x }` | opens `x + r` for a random `r`, and gives the edaBit of `r` | 1 | uniform masks |
+| `Compare { a, b }`, `ComparePub { a, c }` | `[a < b]` (a sharing of 0 or 1), `b` shared or `c` public | 2 + carry-tree levels (8 at `p_bits = 61`) | Mersenne |
+| `Max { a, b }`, `MaxPub { a, c }` | `max(a, b)`; `ReLU(x)` is `MaxPub(x, 0)` | 3 + tree levels (9 at `p_bits = 61`) | Mersenne |
+| `Min { a, b }`, `MinPub { a, c }` | `min(a, b)` | 3 + tree levels (9 at `p_bits = 61`) | Mersenne |
+| `Truncate { x, d }` | `Trunc_d(x)`: drops the low `d` bits and keeps the sign; error `{0, ±1, ±2}` (Liu et al.) | 1 | Mersenne |
+| `FixedMul { x, y, d }` | `Trunc_d(x · y)`: fixed-point multiplication with `d` fractional bits, in one round; error `{0, ±1, ±2}` | 1 | Mersenne |
+| `Mod2m { x, m }` | `x mod 2^m`, exactly, for a bounded unsigned `x` (Catrina–de Hoogh) | 1 + ⌈log₂ m⌉ | Mersenne |
+| `LessThanPub { x, c }` | `[x < c]` for `x` and a public `c` in `[0, p)`, exactly (Rabbit) | 1 + ⌈log₂ mask bits⌉ | uniform masks |
+| `CanonicalMod2m { x, m }` | `x mod 2^m` for any `x` in `[0, p)`, exactly | 2 + ⌈log₂ mask bits⌉ | uniform masks |
+| `CanonicalMod { x, d }` | `x mod d` for any `x` in `[0, p)` and a public `d` that divides `p − 1`, exactly | 2 + ⌈log₂ mask bits⌉ + ⌈log₂ (d − 1)⌉ | uniform masks |
+
+`Compare`, `Max`, `Min`, `Truncate` and `FixedMul` need `|a|, |b|, |x| < 2^{p_bits−2}`
+(for `FixedMul`, `|x · y|`). The design and the costs are in
+[`docs/comparison.md`](docs/comparison.md); the API is in
+[`planner/README.md`](planner/README.md).
+
 ## Applications
 
-Each application is a `PlannerApplication` with its own binary under `apps/`,
-run through `scripts/test.sh` (`APP_BIN=<name>`):
+Each application is a `PlannerApplication`: it gives the Planner one operation
+for each op-depth, and the Planner runs it on the engine.
 
-| application | what it computes | fields |
-|---|---|---|
-| `anonymous_broadcast` | a butterfly mixing network: `k` messages shuffled anonymously | any (`m61` default) |
-| `reveal_probe` | an end-to-end check of the public reveal | any |
+### Applications in this repository
+
+Each has its own binary under `apps/` and runs through `scripts/test.sh`
+(`APP_BIN=<name>`).
+
+| application | what it computes | Planner operations | fields |
+|---|---|---|---|
+| `anonymous_broadcast` | anonymous broadcast: each party gives secret messages, a butterfly mixing network shuffles all `k` messages, and every party learns the messages but not who sent them | `Mul` | any (`m61` default) |
+| `reveal_probe` | an end-to-end check of the engine: multiplies, reveals masked values and checks them | `Mul`, `Reveal` | any |
 
 ### Applications in other repositories
 
 These applications use velox as a git dependency, pinned to one commit. Each
-repository has its own run scripts and benchmarks.
+repository has its own run scripts, benchmark and local results.
 
-| application | repository |
-|---|---|
-| private ERC20 payments: secret balances and amounts, every transfer checked for funds with secure comparisons (was `apps/erc20`) | [scalable-mpc/private-erc20-payments](https://github.com/scalable-mpc/private-erc20-payments) |
-| threshold FHE decryption of LWE ciphertexts over Mersenne-127, by `Mod2m` or by the lookup tables of Zyskind et al. (CCS 2025) (was `apps/fhe_decrypt`) | [scalable-mpc/velox-fhe-decrypt](https://github.com/scalable-mpc/velox-fhe-decrypt) |
-| threshold ML-DSA-44 signatures (Quorus): the parties make a key and sign `S` messages with `B` signing attempts each, and check each signature with RustCrypto `ml-dsa` (was `apps/threshold_mldsa`) | [scalable-mpc/threshold-mldsa](https://github.com/scalable-mpc/threshold-mldsa) |
-| the key setup of batched threshold encryption (BTX, eprint 2026/754; BTE, eprint 2026/760): shares of `τ¹ … τ^{2B}` and their commitments; with `--delta`, Policharla's indexed variant (was `apps/btx_setup`) | [scalable-mpc/velox-btx-setup](https://github.com/scalable-mpc/velox-btx-setup) |
-| any `.arith` circuit, including comparison, ReLU, max/min, truncation and fixed-point gates, with the `.arith` format crate and the benchmark of the Planner's ops (was `apps/bristol_circuit`, `circuit/` and `scripts/bench_ops.py`) | [scalable-mpc/velox-bristol-circuit](https://github.com/scalable-mpc/velox-bristol-circuit) |
+| application | what it computes | Planner operations | repository |
+|---|---|---|---|
+| private ERC20 payments | an ERC20 token with secret balances and amounts and public senders and receivers; each transfer is checked for funds and sign with secure comparisons, and a rejected transfer moves nothing (was `apps/erc20`) | `Compare`, `Mul` | [scalable-mpc/private-erc20-payments](https://github.com/scalable-mpc/private-erc20-payments) |
+| threshold FHE decryption | decryption of LWE ciphertexts with a secret-shared key; the noise is removed inside the MPC, over Mersenne-127, by `Mod2m` or by the lookup tables of Zyskind et al. (CCS 2025) (was `apps/fhe_decrypt`) | `Mod2m`, `Mul`, `Reveal` | [scalable-mpc/fhe-decryption](https://github.com/scalable-mpc/fhe-decryption) |
+| threshold ML-DSA-44 | post-quantum threshold signatures (Quorus): the parties make a key and FIPS 204 signatures, and check each signature with RustCrypto `ml-dsa` (was `apps/threshold_mldsa`) | `CanonicalMod`, `LessThanPub`, `Mul`, `Reveal` | [scalable-mpc/threshold-mldsa](https://github.com/scalable-mpc/threshold-mldsa) |
+| BTX setup | the key setup of batched threshold encryption (BTX, eprint 2026/754; BTE, eprint 2026/760) without a trusted dealer: shares of `τ¹ … τ^{2B}` and their commitments; with `--delta`, Policharla's indexed variant (was `apps/btx_setup`) | `Mul`, `Reveal` | [scalable-mpc/velox-btx-setup](https://github.com/scalable-mpc/velox-btx-setup) |
+| Bristol circuits | any `.arith` circuit, with comparison, ReLU, max/min, truncation and fixed-point gates; also the `.arith` format crate and the benchmark of the Planner's operations (was `apps/bristol_circuit`, `circuit/` and `scripts/bench_ops.py`) | `Compare`, `ComparePub`, `Max`, `MaxPub`, `Min`, `Mul`, `Truncate`, `FixedMul` | [scalable-mpc/velox-bristol-circuit](https://github.com/scalable-mpc/velox-bristol-circuit) |
 
 ### Running each application
 

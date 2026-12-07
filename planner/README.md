@@ -665,4 +665,4 @@ Every engine primitive the Planner uses — `Multiply`, `Reveal`,
 multiplication tuples (plain and masked) and revealed values.
 bristol_circuit ([scalable-mpc/velox-bristol-circuit](https://github.com/scalable-mpc/velox-bristol-circuit)) is the Planner-hosted application: a `.arith` circuit
 with `LT`/`DRELU`/`RELU`/`MAX`/`MIN`/`TRUNC`/`FMUL` gates, one op-depth per
-group of gates of one type (`circuit::OpGroup`).
+group of gates of one type (`circuit::OpGroup`, in that repository).
