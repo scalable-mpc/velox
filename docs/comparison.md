@@ -307,8 +307,8 @@ documented in full in [`planner/README.md`](../planner/README.md). In short:
   engine batch; the Planner compiles the declared op-depths into engine
   rounds before preprocessing, which is what sizes the engine's per-depth
   reservations and the edaBit slices.
-- **Every application goes through it.** `anonymous_broadcast`, `btx_setup`,
-  `reveal_probe`, `bristol_circuit` and erc20 (now in its own repository) are all `PlannerApplication`s. The
+- **Every application goes through it.** `anonymous_broadcast`,
+  `reveal_probe`, `bristol_circuit`, and btx_setup and erc20 (now in their own repositories) are all `PlannerApplication`s. The
   Planner runs over every protocol field: `Mul`, `Add` and `Reveal` anywhere
   (BTX over BLS12-381, anonymous broadcast over the Fp4 extension), the rest
   over `m61base`/`m31base`, refused by name elsewhere when the plan is

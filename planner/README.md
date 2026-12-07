@@ -45,10 +45,12 @@ The Planner is generic over every protocol field. Each op type has a
 The Planner reads `ProtocolField::MERSENNE_BITS` and `PRIME_MODULUS` at
 runtime and refuses an op by name over a field that cannot run it — when the
 plan is compiled, before preprocessing. Every application in
-the workspace — `anonymous_broadcast`, `btx_setup` (over BLS12-381),
-`reveal_probe`, `bristol_circuit` — is a `PlannerApplication`; none
-implements the engine's `Application` itself. So is erc20, which is now in
-[scalable-mpc/private-erc20-payments](https://github.com/scalable-mpc/private-erc20-payments).
+the workspace — `anonymous_broadcast`, `reveal_probe`, `bristol_circuit` — is
+a `PlannerApplication`; none implements the engine's `Application` itself. So
+are the applications in their own repositories: erc20
+([scalable-mpc/private-erc20-payments](https://github.com/scalable-mpc/private-erc20-payments))
+and btx_setup over BLS12-381
+([scalable-mpc/velox-btx-setup](https://github.com/scalable-mpc/velox-btx-setup)).
 
 Contents:
 
