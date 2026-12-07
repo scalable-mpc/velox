@@ -11,10 +11,11 @@ and [`planner/src/ops/fixed_point.rs`](../planner/src/ops/fixed_point.rs) (the t
 pipelines), [`mpc/src/protocol/public_reconstruction/`](../mpc/src/protocol/public_reconstruction)
 (the reveal), [`mpc/src/protocol/tuple_verification/reveal_check.rs`](../mpc/src/protocol/tuple_verification/reveal_check.rs),
 [`mpc/src/protocol/multiplication/masked_mult.rs`](../mpc/src/protocol/multiplication/masked_mult.rs).
-Circuits: [`docs/CIRCUIT_FORMAT.md`](CIRCUIT_FORMAT.md) (the `LT`, `RELU`, `MAX`,
-`MIN`, `DRELU`, `TRUNC d`, `FMUL d` gates). Tests: `planner/tests/plaintext.rs`,
-`apps/bristol_circuit` (unit), `testdata/circuits/comparison.arith` (network).
-Bench: [`scripts/bench_ops.py`](../scripts/bench_ops.py).
+Tests: `planner/tests/plaintext.rs`. Circuits (the `LT`, `RELU`, `MAX`,
+`MIN`, `DRELU`, `TRUNC d`, `FMUL d` gates, `docs/CIRCUIT_FORMAT.md`), their
+unit and network tests (`testdata/circuits/comparison.arith`) and the bench
+(`scripts/bench_ops.py`) are in [scalable-mpc/velox-bristol-circuit](https://github.com/scalable-mpc/velox-bristol-circuit)
+(they were `apps/bristol_circuit`, `circuit/` and `scripts/` here until 2026-12).
 
 References: **[LXY24]** F. Liu, X. Xie, Y. Yu, *Scalable Multi-Party Computation
 Protocols for Machine Learning in the Honest-Majority Setting*, USENIX Security
@@ -308,7 +309,7 @@ documented in full in [`planner/README.md`](../planner/README.md). In short:
   rounds before preprocessing, which is what sizes the engine's per-depth
   reservations and the edaBit slices.
 - **Every application goes through it.** `anonymous_broadcast`,
-  `reveal_probe`, `bristol_circuit`, and btx_setup and erc20 (now in their own repositories) are all `PlannerApplication`s. The
+  `reveal_probe`, and bristol_circuit, btx_setup and erc20 (now in their own repositories) are all `PlannerApplication`s. The
   Planner runs over every protocol field: `Mul`, `Add` and `Reveal` anywhere
   (BTX over BLS12-381, anonymous broadcast over the Fp4 extension), the rest
   over `m61base`/`m31base`, refused by name elsewhere when the plan is
@@ -316,7 +317,7 @@ documented in full in [`planner/README.md`](../planner/README.md). In short:
 
 The `.arith` circuit format expresses the operations as gates; a level's
 gates are grouped by type into op groups, one op-depth each
-([`CIRCUIT_FORMAT.md`](CIRCUIT_FORMAT.md)).
+(`docs/CIRCUIT_FORMAT.md` in [scalable-mpc/velox-bristol-circuit](https://github.com/scalable-mpc/velox-bristol-circuit)).
 
 ## 9. Testing
 
@@ -340,8 +341,8 @@ gates are grouped by type into op groups, one op-depth each
 
 Ten parties (`t = 3`) on one machine — an Intel i7-8565U laptop, 4 cores /
 8 threads, 15 GB — over loopback TCP, compression factor 10. Each point is a
-circuit of `k` gates of one type at one level (`scripts/bench_ops.py`
-generates it), two input parties, every gate an output wire; inputs are
+circuit of `k` gates of one type at one level (`scripts/bench_ops.py` of
+velox-bristol-circuit generates it), two input parties, every gate an output wire; inputs are
 uniform in `[−2^13, 2^13)`, inside every op's domain at both p_bits, with
 `TRUNC`/`FMUL` dropping `d = 8` bits. Phases are the syncer's latencies at the
 `n − t`-th party to finish, each measured from the end of the previous one.

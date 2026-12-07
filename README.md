@@ -148,16 +148,14 @@ velox/
 │
 ├── apps/                     # Applications, each a PlannerApplication with its own binary (lib.rs + main.rs)
 │   ├── anonymous_broadcast/  # Butterfly mixing network over k messages
-│   ├── bristol_circuit/      # Evaluates any .arith circuit (parser.rs)
 │   └── reveal_probe/         # End-to-end check of the public reveal
 │
 ├── velox/                    # The engine as one dependency for applications: re-exports, CLI arguments, node launch, syncer
-├── circuit/                  # The .arith circuit IR (docs/CIRCUIT_FORMAT.md)
 ├── config/                   # The config binary, which generates per-node configuration files
 ├── benchmark/                # AWS benchmarking infrastructure and analysis tools
-├── testdata/                 # Node configurations (testdata/<n>), circuits, party inputs
-├── scripts/                  # test.sh and the bench_ops.py benchmark
-├── docs/                     # Circuit format, comparison design, and other design notes
+├── testdata/                 # Node configurations (testdata/<n>), party inputs
+├── scripts/                  # test.sh
+├── docs/                     # Comparison design and other design notes
 ├── logs/                     # Runtime logs from protocol execution
 └── images/                   # Project assets (logo, etc.)
 ```
@@ -170,7 +168,6 @@ run through `scripts/test.sh` (`APP_BIN=<name>`):
 | application | what it computes | fields |
 |---|---|---|
 | `anonymous_broadcast` | a butterfly mixing network: `k` messages shuffled anonymously | any (`m61` default) |
-| `bristol_circuit` | any `.arith` circuit, including comparison, ReLU, max/min, truncation and fixed-point gates ([`docs/CIRCUIT_FORMAT.md`](docs/CIRCUIT_FORMAT.md)) | `m61base`, `m31base` |
 | `reveal_probe` | an end-to-end check of the public reveal | any |
 
 ### Applications in other repositories
@@ -184,6 +181,7 @@ repository has its own run scripts and benchmarks.
 | threshold FHE decryption of LWE ciphertexts over Mersenne-127, by `Mod2m` or by the lookup tables of Zyskind et al. (CCS 2025) (was `apps/fhe_decrypt`) | [scalable-mpc/velox-fhe-decrypt](https://github.com/scalable-mpc/velox-fhe-decrypt) |
 | threshold ML-DSA-44 signatures (Quorus): the parties make a key and sign `S` messages with `B` signing attempts each, and check each signature with RustCrypto `ml-dsa` (was `apps/threshold_mldsa`) | [scalable-mpc/threshold-mldsa](https://github.com/scalable-mpc/threshold-mldsa) |
 | the key setup of batched threshold encryption (BTX, eprint 2026/754; BTE, eprint 2026/760): shares of `τ¹ … τ^{2B}` and their commitments; with `--delta`, Policharla's indexed variant (was `apps/btx_setup`) | [scalable-mpc/velox-btx-setup](https://github.com/scalable-mpc/velox-btx-setup) |
+| any `.arith` circuit, including comparison, ReLU, max/min, truncation and fixed-point gates, with the `.arith` format crate and the benchmark of the Planner's ops (was `apps/bristol_circuit`, `circuit/` and `scripts/bench_ops.py`) | [scalable-mpc/velox-bristol-circuit](https://github.com/scalable-mpc/velox-bristol-circuit) |
 
 ### Running each application
 
@@ -207,18 +205,13 @@ Then run any application:
 # anonymous_broadcast (default; field m61). The 2nd argument is --messages, the anonymity set size k.
 ./scripts/test.sh 10 256 10
 
-# bristol_circuit (runs when CIRCUIT is set; field m61base by default). The 2nd argument only labels the logs.
-CIRCUIT=testdata/circuits/comparison.arith ./scripts/test.sh 10 cmp 10
-FIELD=m31base CIRCUIT=testdata/circuits/simple_mul.arith ./scripts/test.sh 10 mul 10
-
 # reveal_probe (any field)
 APP_BIN=reveal_probe APP_ARG="--values 4" ./scripts/test.sh 10 probe 10
 ```
 
 Each party reads its inputs from `testdata/inputs/`: `input_<id>.txt` for
-anonymous broadcast, `circuit_input_<id>.txt` for circuits (one number per
-line). Anonymous broadcast and circuits fall back to random inputs when a file
-is missing. `TESTDIR` (config directory), `TYPE` (build profile, default
+anonymous broadcast. Anonymous broadcast falls back to random inputs when a
+file is missing. `TESTDIR` (config directory), `TYPE` (build profile, default
 `release`) and `FIELD` override the defaults.
 
 Each run finishes within seconds. The syncer writes phase latencies to
@@ -228,17 +221,15 @@ party writes its own log to `logs/party-<i>-...log`, where the results are:
 | application | what to look for in a party's log |
 |---|---|
 | `anonymous_broadcast` | `Broadcast output:` the shuffled messages (also in the syncer's log) |
-| `bristol_circuit` | `Reconstructed <m> output wires:` the circuit's output values |
 | `reveal_probe` | `reveal_probe: <k> reveals verified` |
 
 `test.sh` kills the previous run's processes. If ports are still held, free them
 as in step 9.
-`scripts/bench_ops.py` benchmarks circuits on the 10-party configuration.
 
 Secure comparison, truncation and fixed-point multiplication (issue #5) are
 described in [`docs/comparison.md`](docs/comparison.md); the Planner's API in
-[`planner/README.md`](planner/README.md); circuits with those operations as
-gates in [`docs/CIRCUIT_FORMAT.md`](docs/CIRCUIT_FORMAT.md).
+[`planner/README.md`](planner/README.md). Circuits with those operations as
+gates, and their benchmark, are in [scalable-mpc/velox-bristol-circuit](https://github.com/scalable-mpc/velox-bristol-circuit).
 
 # Running in AWS
 Please refer to the `benchmark/` directory for instructions to run benchmarks on AWS.

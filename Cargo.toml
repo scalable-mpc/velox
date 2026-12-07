@@ -3,10 +3,8 @@
 # in the dependency tree in any other way
 members = [
     "fields",
-    "circuit",
     "planner",
     "apps/anonymous_broadcast",
-    "apps/bristol_circuit",
     "apps/reveal_probe",
     "velox",
     "config"
