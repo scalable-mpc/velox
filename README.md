@@ -1,8 +1,8 @@
-# Velox: Scalable and Fast Asynchronous MPC from Hash functions
+# Velox: Scalable, Fast, and Post-Quantum Asynchronous MPC from Hash functions
 
 <img src="images/velox_logo.png" width="400"/>
 
-This repository implements anonymous broadcast using Velox, an asynchronous MPC protocol accepted for publication in ACM CCS 2025. The paper is available [here](https://eprint.iacr.org/2025/1630). 
+This repository implements Velox, an asynchronous MPC protocol that only uses lightweight cryptography (AES symmetric-key encryption and SHA256 Hash functions), accepted for publication in ACM CCS 2025. The paper is available [here](https://eprint.iacr.org/2025/1630). 
 If you utilize this repository, please consider citing our work. 
 ```
 @misc{bandarupalli2025velox,
