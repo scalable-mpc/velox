@@ -185,6 +185,7 @@ repository has its own run scripts and benchmarks.
 | application | repository |
 |---|---|
 | private ERC20 payments: secret balances and amounts, every transfer checked for funds with secure comparisons (was `apps/erc20`) | [scalable-mpc/private-erc20-payments](https://github.com/scalable-mpc/private-erc20-payments) |
+| threshold FHE decryption of LWE ciphertexts over Mersenne-127, by `Mod2m` or by the lookup tables of Zyskind et al. (CCS 2025) (was `apps/fhe_decrypt`) | [scalable-mpc/velox-fhe-decrypt](https://github.com/scalable-mpc/velox-fhe-decrypt) |
 
 ### Running each application
 
