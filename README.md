@@ -150,15 +150,14 @@ velox/
 │   ├── anonymous_broadcast/  # Butterfly mixing network over k messages
 │   ├── bristol_circuit/      # Evaluates any .arith circuit (parser.rs)
 │   ├── btx_setup/            # Batched threshold encryption setup (commitments.rs: shares lifted into the pairing groups)
-│   ├── reveal_probe/         # End-to-end check of the public reveal
-│   └── threshold_mldsa/      # Threshold ML-DSA-44 signing (Quorus): key generation, preprocessing, signing
+│   └── reveal_probe/         # End-to-end check of the public reveal
 │
 ├── velox/                    # The engine as one dependency for applications: re-exports, CLI arguments, node launch, syncer
 ├── circuit/                  # The .arith circuit IR (docs/CIRCUIT_FORMAT.md)
 ├── config/                   # The config binary, which generates per-node configuration files
 ├── benchmark/                # AWS benchmarking infrastructure and analysis tools
 ├── testdata/                 # Node configurations (testdata/<n>), circuits, party inputs
-├── scripts/                  # test.sh, test_btx.sh, test_threshold_mldsa.sh, and the bench_*.py benchmarks
+├── scripts/                  # test.sh, test_btx.sh, and the bench_ops.py benchmark
 ├── docs/                     # Circuit format, comparison design, and other design notes
 ├── logs/                     # Runtime logs from protocol execution
 └── images/                   # Project assets (logo, etc.)
@@ -175,7 +174,6 @@ run through `scripts/test.sh` (`APP_BIN=<name>`):
 | `bristol_circuit` | any `.arith` circuit, including comparison, ReLU, max/min, truncation and fixed-point gates ([`docs/CIRCUIT_FORMAT.md`](docs/CIRCUIT_FORMAT.md)) | `m61base`, `m31base` |
 | `btx_setup` | the key setup of batched threshold encryption: shares of `τ¹ … τ^{2B}`; with `--delta`, Policharla's indexed variant (shares of `sk·τ^d`, `sk⁻¹·τ^i`, `β`) | any (`bls381` default) |
 | `reveal_probe` | an end-to-end check of the public reveal | any |
-| `threshold_mldsa` | threshold ML-DSA-44 signatures (Quorus): the parties make a key and sign `S` messages with `B` signing attempts each; each party checks each FIPS 204 signature with RustCrypto `ml-dsa` ([`docs/threshold_mldsa.md`](docs/threshold_mldsa.md)) | the ML-DSA field `F_q`, `q = 8380417` (fixed) |
 
 ### Applications in other repositories
 
@@ -186,12 +184,12 @@ repository has its own run scripts and benchmarks.
 |---|---|
 | private ERC20 payments: secret balances and amounts, every transfer checked for funds with secure comparisons (was `apps/erc20`) | [scalable-mpc/private-erc20-payments](https://github.com/scalable-mpc/private-erc20-payments) |
 | threshold FHE decryption of LWE ciphertexts over Mersenne-127, by `Mod2m` or by the lookup tables of Zyskind et al. (CCS 2025) (was `apps/fhe_decrypt`) | [scalable-mpc/velox-fhe-decrypt](https://github.com/scalable-mpc/velox-fhe-decrypt) |
+| threshold ML-DSA-44 signatures (Quorus): the parties make a key and sign `S` messages with `B` signing attempts each, and check each signature with RustCrypto `ml-dsa` (was `apps/threshold_mldsa`) | [scalable-mpc/threshold-mldsa](https://github.com/scalable-mpc/threshold-mldsa) |
 
 ### Running each application
 
 Every application runs through `scripts/test.sh {num_parties} {label} {comp} [rand_batches]`,
-except `btx_setup` and `threshold_mldsa`, which have `scripts/test_btx.sh` and
-`scripts/test_threshold_mldsa.sh`. Run them from the repository
+except `btx_setup`, which has `scripts/test_btx.sh`. Run them from the repository
 root, after building (step 4). Environment variables pick the application.
 `comp` must be at least 2; use 10.
 
@@ -221,10 +219,6 @@ APP_BIN=reveal_probe APP_ARG="--values 4" ./scripts/test.sh 10 probe 10
 # btx_setup (field bls381 by default): {num_parties} {batch_size B} {comp}
 ./scripts/test_btx.sh 10 16 10
 DELTA=4 ./scripts/test_btx.sh 10 16 10    # indexed variant, delta <= B
-
-# threshold_mldsa (field F_q, fixed): {num_parties} {comp} [attempts B per message, default 16] [messages S, default 1]
-./scripts/test_threshold_mldsa.sh 10 10
-./scripts/test_threshold_mldsa.sh 10 10 16 2    # two signatures in one run
 ```
 
 Each party reads its inputs from `testdata/inputs/`: `input_<id>.txt` for
@@ -235,7 +229,7 @@ is missing. `TESTDIR` (config directory), `TYPE` (build profile, default
 
 Each run finishes within seconds. The syncer writes phase latencies to
 `logs/syncer_n_<n>_<label>_<comp>.log` (`logs/syncer_btx_n_<n>_<B>_<comp>.log`
-for btx_setup, `logs/syncer_mldsa_n_<n>_<comp>.log` for threshold_mldsa); a run is done when that log reports `status {"output"}`. Each
+for btx_setup); a run is done when that log reports `status {"output"}`. Each
 party writes its own log to `logs/party-<i>-...log`, where the results are:
 
 | application | what to look for in a party's log |
@@ -244,14 +238,11 @@ party writes its own log to `logs/party-<i>-...log`, where the results are:
 | `bristol_circuit` | `Reconstructed <m> output wires:` the circuit's output values |
 | `reveal_probe` | `reveal_probe: <k> reveals verified` |
 | `btx_setup` | `BtxSetup:` lines with the party's shares (with `DELTA`, of `sk·τ^d`, `sk⁻¹·τ^i` and `β`) and its commitments `g1^(…)`, `g2^(…)` to them |
-| `threshold_mldsa` | `ThresholdMlDsa: public key of 1312 bytes, tr = …` (the same at every party), then `ThresholdMlDsa: message <i>: signature of 2420 bytes … RustCrypto ml-dsa accepts it: true` for each message (or `message <i>: no signature: …` when none of its attempts passes), and `ThresholdMlDsa: <k> of <S> messages signed` |
 
 `test.sh` kills the previous run's processes, but its kill list leaves out
-`btx_setup` and `threshold_mldsa`, which only their own scripts kill. If ports are still held, free them
+`btx_setup`, which only its own script kills. If ports are still held, free them
 as in step 9.
-`scripts/bench_ops.py` and
-`scripts/bench_threshold_mldsa.py` benchmark circuits and threshold
-ML-DSA on the 10-party configuration.
+`scripts/bench_ops.py` benchmarks circuits on the 10-party configuration.
 
 Secure comparison, truncation and fixed-point multiplication (issue #5) are
 described in [`docs/comparison.md`](docs/comparison.md); the Planner's API in

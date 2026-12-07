@@ -9,7 +9,6 @@ members = [
     "apps/bristol_circuit",
     "apps/btx_setup",
     "apps/reveal_probe",
-    "apps/threshold_mldsa",
     "velox",
     "config"
 ]
