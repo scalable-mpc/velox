@@ -1,4 +1,4 @@
-# Scalable Anonymous Broadcast from  Asynchronous MPC using Velox
+# Velox: Scalable and Fast Asynchronous MPC from Hash functions
 
 <img src="images/velox_logo.png" width="400"/>
 
