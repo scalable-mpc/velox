@@ -12,7 +12,8 @@
 //!
 //! The engine's `MaskedMultiply` is not probed here: the Planner reaches it
 //! only through `FixedMul`, which needs a Mersenne prime field and is covered
-//! end to end by `bristol_circuit` on `testdata/circuits/comparison.arith`.
+//! end to end by `bristol_circuit` on `testdata/circuits/comparison.arith`, in
+//! the scalable-mpc/velox-bristol-circuit repository.
 //!
 //! When the output is reconstructed — verified and agreed, which is when
 //! `on_output` fires — each party checks its own block: `revealed_i − r_i`

@@ -45,9 +45,13 @@ The Planner is generic over every protocol field. Each op type has a
 The Planner reads `ProtocolField::MERSENNE_BITS` and `PRIME_MODULUS` at
 runtime and refuses an op by name over a field that cannot run it — when the
 plan is compiled, before preprocessing. Every application in
-the workspace — `anonymous_broadcast`, `btx_setup` (over BLS12-381),
-`reveal_probe`, `bristol_circuit`, `erc20` — is a `PlannerApplication`; none
-implements the engine's `Application` itself.
+the workspace — `anonymous_broadcast`, `reveal_probe` — is a
+`PlannerApplication`; none implements the engine's `Application` itself. So
+are the applications in their own repositories: bristol_circuit
+([scalable-mpc/velox-bristol-circuit](https://github.com/scalable-mpc/velox-bristol-circuit)), erc20
+([scalable-mpc/private-erc20-payments](https://github.com/scalable-mpc/private-erc20-payments))
+and btx_setup over BLS12-381
+([scalable-mpc/velox-btx-setup](https://github.com/scalable-mpc/velox-btx-setup)).
 
 Contents:
 
@@ -650,15 +654,15 @@ cargo test -p planner
 ```
 
 End-to-end on the real engine: `apps/reveal_probe` exercises `Mul` and
-`Reveal` over any field; `apps/bristol_circuit` over `m61base` or
-`m31base` runs a `.arith` circuit on the Planner (`docs/CIRCUIT_FORMAT.md`,
-`testdata/circuits/comparison.arith` uses every op).
+`Reveal` over any field. bristol_circuit ([scalable-mpc/velox-bristol-circuit](https://github.com/scalable-mpc/velox-bristol-circuit)), over
+`m61base` or `m31base`, runs a `.arith` circuit on the Planner
+(`testdata/circuits/comparison.arith` there uses every op).
 
 ## 7. Status
 
 Every engine primitive the Planner uses — `Multiply`, `Reveal`,
 `MaskedMultiply` — runs on the network, and the verification phase checks
 multiplication tuples (plain and masked) and revealed values.
-`apps/bristol_circuit` is the Planner-hosted application: a `.arith` circuit
+bristol_circuit ([scalable-mpc/velox-bristol-circuit](https://github.com/scalable-mpc/velox-bristol-circuit)) is the Planner-hosted application: a `.arith` circuit
 with `LT`/`DRELU`/`RELU`/`MAX`/`MIN`/`TRUNC`/`FMUL` gates, one op-depth per
-group of gates of one type (`circuit::OpGroup`).
+group of gates of one type (`circuit::OpGroup`, in that repository).
