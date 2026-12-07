@@ -48,7 +48,7 @@ plan is compiled, before preprocessing. Every application in
 the workspace — `anonymous_broadcast`, `reveal_probe` — is a
 `PlannerApplication`; none implements the engine's `Application` itself. So
 are the applications in their own repositories: bristol_circuit
-([scalable-mpc/velox-bristol-circuit](https://github.com/scalable-mpc/velox-bristol-circuit)), erc20
+([scalable-mpc/bristol-circuits](https://github.com/scalable-mpc/bristol-circuits)), erc20
 ([scalable-mpc/private-erc20-payments](https://github.com/scalable-mpc/private-erc20-payments))
 and btx_setup over BLS12-381
 ([scalable-mpc/velox-btx-setup](https://github.com/scalable-mpc/velox-btx-setup)).
@@ -654,7 +654,7 @@ cargo test -p planner
 ```
 
 End-to-end on the real engine: `apps/reveal_probe` exercises `Mul` and
-`Reveal` over any field. bristol_circuit ([scalable-mpc/velox-bristol-circuit](https://github.com/scalable-mpc/velox-bristol-circuit)), over
+`Reveal` over any field. bristol_circuit ([scalable-mpc/bristol-circuits](https://github.com/scalable-mpc/bristol-circuits)), over
 `m61base` or `m31base`, runs a `.arith` circuit on the Planner
 (`testdata/circuits/comparison.arith` there uses every op).
 
@@ -663,6 +663,6 @@ End-to-end on the real engine: `apps/reveal_probe` exercises `Mul` and
 Every engine primitive the Planner uses — `Multiply`, `Reveal`,
 `MaskedMultiply` — runs on the network, and the verification phase checks
 multiplication tuples (plain and masked) and revealed values.
-bristol_circuit ([scalable-mpc/velox-bristol-circuit](https://github.com/scalable-mpc/velox-bristol-circuit)) is the Planner-hosted application: a `.arith` circuit
+bristol_circuit ([scalable-mpc/bristol-circuits](https://github.com/scalable-mpc/bristol-circuits)) is the Planner-hosted application: a `.arith` circuit
 with `LT`/`DRELU`/`RELU`/`MAX`/`MIN`/`TRUNC`/`FMUL` gates, one op-depth per
 group of gates of one type (`circuit::OpGroup`, in that repository).

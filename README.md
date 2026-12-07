@@ -217,7 +217,7 @@ repository has its own run scripts, benchmark and local results.
 | threshold FHE decryption | decryption of LWE ciphertexts with a secret-shared key; the noise is removed inside the MPC, over Mersenne-127, by `Mod2m` or by the lookup tables of Zyskind et al. (CCS 2025) (was `apps/fhe_decrypt`) | `Mod2m`, `Mul`, `Reveal` | [scalable-mpc/fhe-decryption](https://github.com/scalable-mpc/fhe-decryption) |
 | threshold ML-DSA-44 | post-quantum threshold signatures (Quorus): the parties make a key and FIPS 204 signatures, and check each signature with RustCrypto `ml-dsa` (was `apps/threshold_mldsa`) | `CanonicalMod`, `LessThanPub`, `Mul`, `Reveal` | [scalable-mpc/threshold-mldsa](https://github.com/scalable-mpc/threshold-mldsa) |
 | BTX setup | the key setup of batched threshold encryption (BTX, eprint 2026/754; BTE, eprint 2026/760) without a trusted dealer: shares of `τ¹ … τ^{2B}` and their commitments; with `--delta`, Policharla's indexed variant (was `apps/btx_setup`) | `Mul`, `Reveal` | [scalable-mpc/velox-btx-setup](https://github.com/scalable-mpc/velox-btx-setup) |
-| Bristol circuits | any `.arith` circuit, with comparison, ReLU, max/min, truncation and fixed-point gates; also the `.arith` format crate and the benchmark of the Planner's operations (was `apps/bristol_circuit`, `circuit/` and `scripts/bench_ops.py`) | `Compare`, `ComparePub`, `Max`, `MaxPub`, `Min`, `Mul`, `Truncate`, `FixedMul` | [scalable-mpc/velox-bristol-circuit](https://github.com/scalable-mpc/velox-bristol-circuit) |
+| Bristol circuits | any `.arith` circuit, with comparison, ReLU, max/min, truncation and fixed-point gates; also the `.arith` format crate and the benchmark of the Planner's operations (was `apps/bristol_circuit`, `circuit/` and `scripts/bench_ops.py`) | `Compare`, `ComparePub`, `Max`, `MaxPub`, `Min`, `Mul`, `Truncate`, `FixedMul` | [scalable-mpc/bristol-circuits](https://github.com/scalable-mpc/bristol-circuits) |
 
 ### Running each application
 
@@ -265,7 +265,7 @@ as in step 9.
 Secure comparison, truncation and fixed-point multiplication (issue #5) are
 described in [`docs/comparison.md`](docs/comparison.md); the Planner's API in
 [`planner/README.md`](planner/README.md). Circuits with those operations as
-gates, and their benchmark, are in [scalable-mpc/velox-bristol-circuit](https://github.com/scalable-mpc/velox-bristol-circuit).
+gates, and their benchmark, are in [scalable-mpc/bristol-circuits](https://github.com/scalable-mpc/bristol-circuits).
 
 # Running in AWS
 Please refer to the `benchmark/` directory for instructions to run benchmarks on AWS.
