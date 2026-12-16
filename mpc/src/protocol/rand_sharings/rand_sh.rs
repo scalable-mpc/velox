@@ -81,12 +81,14 @@ impl<F: ProtocolField, A: Application<F>> Context<F, A>{
         self.rand_bit_batch_size = batch_size_for(bits_to_make + group);
 
         // Verification multiplies its own tuples, and those multiplications draw
-        // from the same pool. It compresses every tuple the circuit and the
-        // random bit squaring produced — including the surplus bits the batch
-        // rounding above creates, which are squared and verified like the rest.
-        let num_tuples = self.rand_bit_batch_size * (t + 1) + num_mult_gates;
-        // Each compression level divides the tuple count by `compression_factor`,
-        // until a single tuple is left.
+        // from the same pool. It compresses every term of every tuple the
+        // circuit and the random bit squaring produced — including the surplus
+        // bits the batch rounding above creates, which are squared and verified
+        // like the rest. An inner-product gate gives one term for each element
+        // of its vectors.
+        let num_tuples = self.rand_bit_batch_size * (t + 1) + counts.verified_terms();
+        // Each compression level divides the term count by `compression_factor`,
+        // until a single term is left.
         let mut compression_levels = 1;
         let mut remaining_tuples = num_tuples;
         while remaining_tuples > 1 {

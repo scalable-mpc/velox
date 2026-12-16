@@ -120,6 +120,7 @@ impl<F: ProtocolField> PlannerApplication<F> for Script<F> {
 #[derive(Debug, PartialEq, Eq, Clone)]
 enum Batch {
     Multiply(usize, usize),
+    DotProduct(usize, usize),
     Reveal(usize, usize),
     Masked(usize, usize),
 }
@@ -141,6 +142,11 @@ async fn run<F: ProtocolField, A: Application<F>>(app: &mut A, seed: u64) -> Vec
             DepthInput::Multiply { depth, x, y } => {
                 batches.push(Batch::Multiply(depth, x.len()));
                 let products = x.iter().zip(y.iter()).map(|(a, b)| a * b).collect();
+                app.on_depth_complete(depth, products).await.unwrap()
+            }
+            DepthInput::DotProduct { depth, x, y } => {
+                batches.push(Batch::DotProduct(depth, x.len()));
+                let products = x.iter().zip(y.iter()).map(|(a, b)| a.iter().zip(b.iter()).map(|(u, v)| u * v).sum()).collect();
                 app.on_depth_complete(depth, products).await.unwrap()
             }
             DepthInput::Reveal { depth, values } => {

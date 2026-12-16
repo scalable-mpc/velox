@@ -33,13 +33,11 @@ impl<F: ProtocolField, A: Application<F>> Context<F, A>{
         let verified_depth = self.is_verified_depth(depth);
         let depth_state = self.mult_state.get_single_depth_state(depth, false, n);
 
-        // Log these entries in the verification state for later verification.
-        // Read by reference: only the first sharing of each gate is verified, so
-        // cloning the whole batch duplicated every inner-product operand too.
+        // Record every term of every gate for verification: a wrong term in
+        // any position of an inner product must fail the tuple check.
         if verified_depth {
-            let first_a_shares = a_shares.iter().map(|x| x[0].clone()).collect();
-            let first_b_shares = b_shares.iter().map(|x| x[0].clone()).collect();
-            self.verf_state.add_mult_inputs(depth, first_a_shares, first_b_shares);
+            log::info!("Adding {} gates to verification state at depth {}", a_shares.len(), depth);
+            self.verf_state.add_inner_product_inputs(depth, &a_shares, &b_shares);
         }
 
         // Share rand_utils. Cloned element-wise rather than as a whole `Vec`, so

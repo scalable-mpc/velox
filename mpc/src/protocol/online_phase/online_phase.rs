@@ -56,6 +56,13 @@ impl<F: ProtocolField, A: Application<F>> Context<F, A>{
                 // selects the reserved preprocessing slice, so it has to be the
                 // batch's position in the circuit rather than its position in
                 // whatever order this party happened to schedule things.
+                // Velox sharings are unpacked, so each gate is an inner
+                // product of length 1.
+                let x = x.into_iter().map(|x| vec![x]).collect();
+                let y = y.into_iter().map(|y| vec![y]).collect();
+                self.multiply_application_batch(x, y, depth).await;
+            }
+            DepthInput::DotProduct { depth, x, y } => {
                 self.multiply_application_batch(x, y, depth).await;
             }
             DepthInput::Reveal { depth, values } => {

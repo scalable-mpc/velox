@@ -66,7 +66,7 @@ impl<F: ProtocolField, A: Application<F>> Context<F, A> {
         // The tuple's inputs now, its output when the products are back.
         if self.is_verified_depth(engine_depth) {
             log::info!("Adding {} masked gates to verification state at depth {}", x.len(), engine_depth);
-            self.verf_state.add_mult_inputs(engine_depth, x.clone(), y.clone());
+            self.verf_state.add_mult_inputs(engine_depth, 1, x.clone(), y.clone());
         }
 
         let depth_state = self.mult_state.get_single_depth_state(engine_depth, true, 0);

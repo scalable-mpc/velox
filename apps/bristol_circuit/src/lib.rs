@@ -530,6 +530,11 @@ mod tests {
                         let products = x.iter().zip(y.iter()).map(|(a, b)| a * b).collect();
                         self.planner.on_depth_complete(depth, products).await.unwrap()
                     }
+                    DepthInput::DotProduct { depth, x, y } => {
+                        self.depths += 1;
+                        let products = x.iter().zip(y.iter()).map(|(a, b)| a.iter().zip(b.iter()).map(|(u, v)| u * v).sum()).collect();
+                        self.planner.on_depth_complete(depth, products).await.unwrap()
+                    }
                     DepthInput::Reveal { depth, values } => {
                         self.depths += 1;
                         self.planner.on_reveal_complete(depth, values).await.unwrap()

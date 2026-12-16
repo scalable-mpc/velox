@@ -78,8 +78,9 @@ impl<F: ProtocolField> std::fmt::Debug for RandomWireShares<F> {
 ///
 /// # One batch per depth
 ///
-/// The three batch variants — [`Multiply`](Self::Multiply),
-/// [`Reveal`](Self::Reveal), [`MaskedMultiply`](Self::MaskedMultiply) — all
+/// The four batch variants — [`Multiply`](Self::Multiply),
+/// [`DotProduct`](Self::DotProduct), [`Reveal`](Self::Reveal),
+/// [`MaskedMultiply`](Self::MaskedMultiply) — all
 /// name a `depth`, and the engine keys its per-depth state by that number. A
 /// depth number therefore carries exactly one batch, of one kind; scheduling a
 /// reveal and a multiplication under the same number is an error, not a way
@@ -139,6 +140,27 @@ pub enum DepthInput<F: ProtocolField> {
         y: Vec<FieldElement<F>>,
         mask: Vec<FieldElement<F>>,
     },
+    /// Compute the inner product `Σ_j x[k][j] · y[k][j]` of each pair of
+    /// vectors and call back through
+    /// [`on_depth_complete`](Application::on_depth_complete) with one sharing
+    /// for each pair.
+    ///
+    /// An inner product costs what one [`Multiply`](Self::Multiply) gate
+    /// costs, whatever its length: each party adds up its local products
+    /// into one degree-`2t` sharing, and the batch opens one masked value for
+    /// each pair, in one round. So the gates are declared in
+    /// [`gates_per_depth`](PreprocessingCounts::gates_per_depth) like
+    /// plain gates. The length goes in
+    /// [`dot_product_len_per_depth`](PreprocessingCounts::dot_product_len_per_depth),
+    /// because the verification phase checks every term of every inner product.
+    ///
+    /// All the vectors of one batch have the same length. To mix lengths, pad
+    /// the short vectors with zeros.
+    DotProduct {
+        depth: usize,
+        x: Vec<Vec<FieldElement<F>>>,
+        y: Vec<Vec<FieldElement<F>>>,
+    },
     /// The circuit is finished; these are its output sharings, in the order
     /// they should be reconstructed. The engine verifies every multiplication
     /// the circuit ran, reconstructs these wires publicly, and reports the
@@ -157,6 +179,13 @@ impl<F: ProtocolField> std::fmt::Debug for DepthInput<F> {
         match self {
             Self::Waiting => write!(f, "Waiting"),
             Self::Multiply { depth, x, .. } => write!(f, "Multiply(depth {}, {} gates)", depth, x.len()),
+            Self::DotProduct { depth, x, .. } => write!(
+                f,
+                "DotProduct(depth {}, {} gates of length {})",
+                depth,
+                x.len(),
+                x.first().map_or(0, Vec::len)
+            ),
             Self::Reveal { depth, values } => write!(f, "Reveal(depth {}, {} values)", depth, values.len()),
             Self::MaskedMultiply { depth, x, .. } => {
                 write!(f, "MaskedMultiply(depth {}, {} gates)", depth, x.len())
@@ -186,6 +215,39 @@ impl<F: ProtocolField> DepthInput<F> {
             );
         }
         Ok(Self::Multiply { depth, x, y })
+    }
+
+    /// A batch of inner products at circuit depth `depth`, counting from 1.
+    /// There must be as many `x` vectors as `y` vectors, and every vector
+    /// must have the same length.
+    pub fn dot_product(
+        depth: usize,
+        x: Vec<Vec<FieldElement<F>>>,
+        y: Vec<Vec<FieldElement<F>>>,
+    ) -> anyhow::Result<Self> {
+        if depth == 0 {
+            anyhow::bail!("inner-product batch at depth 0; circuit depths count from 1");
+        }
+        if x.len() != y.len() {
+            anyhow::bail!(
+                "inner-product batch at depth {}: {} x vectors and {} y vectors",
+                depth,
+                x.len(),
+                y.len()
+            );
+        }
+        let len = x.first().map_or(0, Vec::len);
+        if let Some(gate) = x.iter().zip(y.iter()).position(|(a, b)| a.len() != len || b.len() != len) {
+            anyhow::bail!(
+                "inner-product batch at depth {}: gate {} has vectors of length {} and {}, gate 0 has length {}",
+                depth,
+                gate,
+                x[gate].len(),
+                y[gate].len(),
+                len
+            );
+        }
+        Ok(Self::DotProduct { depth, x, y })
     }
 
     /// A reveal batch at circuit depth `depth`, counting from 1.
@@ -254,6 +316,18 @@ mod depth_input_tests {
     }
 
     #[test]
+    fn dot_product_rejects_depth_zero_and_every_length_mismatch() {
+        let vecs = |n: usize, len: usize| vec![elems(len); n];
+        assert!(DepthInput::<F>::dot_product(1, vecs(2, 3), vecs(2, 3)).is_ok());
+        assert!(DepthInput::<F>::dot_product(1, Vec::new(), Vec::new()).is_ok());
+        assert!(DepthInput::<F>::dot_product(0, vecs(2, 3), vecs(2, 3)).is_err());
+        assert!(DepthInput::<F>::dot_product(1, vecs(2, 3), vecs(3, 3)).is_err());
+        let err = DepthInput::<F>::dot_product(1, vec![elems(3), elems(3)], vec![elems(3), elems(2)]).unwrap_err();
+        assert!(err.to_string().contains("gate 1 has vectors of length 3 and 2"), "got {err}");
+        assert!(DepthInput::<F>::dot_product(1, vec![elems(3), elems(4)], vec![elems(3), elems(4)]).is_err());
+    }
+
+    #[test]
     fn masked_multiply_rejects_every_length_mismatch() {
         let err = DepthInput::<F>::masked_multiply(2, elems(3), elems(2), elems(3)).unwrap_err();
         assert!(err.to_string().contains("x has 3, y has 2, mask has 3"), "got {err}");
@@ -270,6 +344,8 @@ mod depth_input_tests {
         assert_eq!(format!("{r:?}"), "Reveal(depth 4, 7 values)");
         let mm = DepthInput::<F>::masked_multiply(5, elems(2), elems(2), elems(2)).unwrap();
         assert_eq!(format!("{mm:?}"), "MaskedMultiply(depth 5, 2 gates)");
+        let dp = DepthInput::<F>::dot_product(6, vec![elems(4); 3], vec![elems(4); 3]).unwrap();
+        assert_eq!(format!("{dp:?}"), "DotProduct(depth 6, 3 gates of length 4)");
         assert_eq!(format!("{:?}", DepthInput::<F>::Waiting), "Waiting");
     }
 }
@@ -313,6 +389,17 @@ pub struct PreprocessingCounts {
     /// declares gates of one kind only — one batch per depth, see
     /// [`DepthInput`].
     pub masked_gates_per_depth: Vec<usize>,
+    /// The vector length of the [`DotProduct`](DepthInput::DotProduct) gates
+    /// at each depth, depth 1 first. A depth past the end of this vector, or
+    /// with `0`, holds scalar gates (length 1). Empty (the default) means the
+    /// circuit has no inner products.
+    ///
+    /// The gates themselves are counted in
+    /// [`gates_per_depth`](Self::gates_per_depth): an inner product draws the
+    /// masks and zero-sharings of one plain gate. The length sizes the
+    /// verification, which checks each term. A batch can be shorter than the
+    /// declared length, but not longer.
+    pub dot_product_len_per_depth: Vec<usize>,
     /// Number of output wires to be reconstructed, each of which needs a mask.
     pub output: usize,
 }
@@ -322,6 +409,7 @@ impl PreprocessingCounts {
         Self {
             gates_per_depth,
             masked_gates_per_depth: Vec::new(),
+            dot_product_len_per_depth: Vec::new(),
             output,
         }
     }
@@ -331,6 +419,38 @@ impl PreprocessingCounts {
     pub fn with_masked_gates(mut self, masked_gates_per_depth: Vec<usize>) -> Self {
         self.masked_gates_per_depth = masked_gates_per_depth;
         self
+    }
+
+    /// Declare the vector length of the inner products at each depth; see
+    /// [`dot_product_len_per_depth`](Self::dot_product_len_per_depth).
+    pub fn with_dot_products(mut self, dot_product_len_per_depth: Vec<usize>) -> Self {
+        self.dot_product_len_per_depth = dot_product_len_per_depth;
+        self
+    }
+
+    /// The longest operand vector a gate at depth `depth` can have, counting
+    /// depths from 1: the declared inner-product length, or `1`.
+    pub fn gate_len_at_depth(&self, depth: usize) -> usize {
+        depth
+            .checked_sub(1)
+            .and_then(|index| self.dot_product_len_per_depth.get(index))
+            .copied()
+            .unwrap_or(0)
+            .max(1)
+    }
+
+    /// Number of products `x_j · y_j` the verification phase checks: one for
+    /// each scalar gate, plain or masked, and the length of each inner
+    /// product. The compression levels of the verification depend on this
+    /// number, not on the number of gates.
+    pub fn verified_terms(&self) -> usize {
+        let plain_terms: usize = self
+            .gates_per_depth
+            .iter()
+            .enumerate()
+            .map(|(index, gates)| gates * self.gate_len_at_depth(index + 1))
+            .sum();
+        plain_terms + self.masked_gates_per_depth.iter().sum::<usize>()
     }
 
     /// Total number of multiplication gates across every depth, plain and
@@ -595,6 +715,22 @@ mod counts_tests {
         assert_eq!(counts.masked_gates_at_depth(4), None);
         assert_eq!(counts.gates_at_depth(0), None);
         assert_eq!(counts.masked_gates_at_depth(0), None);
+    }
+
+    /// An inner product is one gate and as many verified terms as its
+    /// length. Depths without a declared length hold scalar gates.
+    #[test]
+    fn inner_products_count_one_gate_and_their_length_in_terms() {
+        let counts = PreprocessingCounts::new(vec![3, 2, 5], 0)
+            .with_masked_gates(vec![0, 0, 0, 4])
+            .with_dot_products(vec![0, 10]);
+        assert_eq!(counts.mult_gates(), 14);
+        assert_eq!(counts.verified_terms(), 3 + 2 * 10 + 5 + 4);
+        assert_eq!(counts.gate_len_at_depth(1), 1);
+        assert_eq!(counts.gate_len_at_depth(2), 10);
+        assert_eq!(counts.gate_len_at_depth(3), 1, "past the declared lengths");
+        assert_eq!(counts.gate_len_at_depth(0), 1);
+        assert_eq!(PreprocessingCounts::new(vec![3], 0).verified_terms(), 3);
     }
 
     /// Without masked gates nothing about the old accessors changes.
