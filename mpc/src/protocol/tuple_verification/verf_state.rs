@@ -8,7 +8,8 @@ use fields::ProtocolField;
 /// vectors `x_k`, `y_k` and the sharing `z_k` the protocol gave for their
 /// inner product. A plain multiplication is an inner product of length 1.
 pub struct DepthTuples<F: ProtocolField>{
-    /// Operand length of every gate at this depth.
+    /// Operand length of every gate at this depth. `0` until the operands
+    /// of the depth arrive: the products can be recorded first.
     pub gate_len: usize,
     /// The `x` operands, `gate_len` terms for each gate, gate after gate.
     pub x: Vec<FieldElement<F>>,
@@ -19,6 +20,11 @@ pub struct DepthTuples<F: ProtocolField>{
 }
 
 impl<F: ProtocolField> DepthTuples<F>{
+    /// A depth with nothing recorded yet.
+    fn empty() -> Self{
+        Self{ gate_len: 0, x: Vec::new(), y: Vec::new(), z: Vec::new() }
+    }
+
     /// True if `x` and `y` hold exactly `gate_len` terms for each product in
     /// `z`. A depth that got operands of two lengths cannot satisfy this:
     /// with `g` the recorded length, `n_1` gates of length `g` and `n_2` of
@@ -103,11 +109,13 @@ impl<F: ProtocolField> VerificationState<F>{
 
     /// Record the operands of the gates at `depth`, `gate_len` terms for each
     /// gate, gate after gate. A depth records its operands once; its products
-    /// follow through [`add_mult_output_shares`](Self::add_mult_output_shares).
+    /// come through [`add_mult_output_shares`](Self::add_mult_output_shares),
+    /// before or after the operands. The first operands set the gate length.
     pub fn add_mult_inputs(&mut self, depth: usize, gate_len: usize, x: Vec<FieldElement<F>>, y: Vec<FieldElement<F>>) {
-        let entry = self.mult_tuples.entry(depth).or_insert_with(|| DepthTuples{
-            gate_len, x: Vec::new(), y: Vec::new(), z: Vec::new(),
-        });
+        let entry = self.mult_tuples.entry(depth).or_insert_with(DepthTuples::empty);
+        if entry.gate_len == 0 {
+            entry.gate_len = gate_len;
+        }
         entry.x.extend(x);
         entry.y.extend(y);
     }
@@ -124,9 +132,41 @@ impl<F: ProtocolField> VerificationState<F>{
 
     /// Record the product sharing of each gate at `depth`, in gate order.
     pub fn add_mult_output_shares(&mut self, depth: usize, output_shares: Vec<FieldElement<F>>) {
-        let entry = self.mult_tuples.entry(depth).or_insert_with(|| DepthTuples{
-            gate_len: 1, x: Vec::new(), y: Vec::new(), z: Vec::new(),
-        });
+        let entry = self.mult_tuples.entry(depth).or_insert_with(DepthTuples::empty);
         entry.z.extend(output_shares);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fields::Mersenne31Field;
+
+    type F = Mersenne31Field;
+
+    fn elems(n: usize) -> Vec<FieldElement<F>> {
+        (0..n as u64).map(FieldElement::<F>::from).collect()
+    }
+
+    /// The products of a depth can be recorded before its operands; the
+    /// operands still set the gate length.
+    #[test]
+    fn products_before_operands_keep_the_operand_length() {
+        let mut state = VerificationState::<F>::new();
+        state.add_mult_output_shares(7, elems(2));
+        state.add_mult_inputs(7, 3, elems(6), elems(6));
+        state.add_mult_inputs(8, 1, elems(2), elems(2));
+        state.add_mult_output_shares(8, elems(2));
+        let depths = state.take_verified_tuples(|_| true);
+        assert_eq!(depths.iter().map(|tuples| tuples.gate_len).collect::<Vec<_>>(), vec![3, 1]);
+        assert!(depths.iter().all(DepthTuples::is_consistent));
+    }
+
+    /// A depth with products and no operands is not consistent.
+    #[test]
+    fn products_without_operands_are_not_consistent() {
+        let mut state = VerificationState::<F>::new();
+        state.add_mult_output_shares(7, elems(2));
+        assert!(!state.take_verified_tuples(|_| true)[0].is_consistent());
     }
 }
