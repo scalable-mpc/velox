@@ -2,13 +2,16 @@
 //!
 //! Every party deals `k` inputs. The circuit is two op-depths:
 //!
-//! 1. `Mul` the first two input wires — one gate, so the run also has a
-//!    verified tuple and the multiplication path runs alongside the reveal.
+//! 1. `DotProduct` over dealer 0's wires, two gates: `x_0 · x_1`, a
+//!    length-1 pair that the Planner pads, and `Σ_j x_j · x_{k−1−j}`, of
+//!    length `k`. So the run also has verified inner-product tuples, and the
+//!    multiplication path runs alongside the reveal.
 //! 2. `Reveal` every input wire blinded by a random sharing, `[x_i] + [r_i]`,
 //!    with the `[r_i]` drawn as random wires the Planner passes through —
 //!    the reveal's contract, done by hand. `Reveal` runs over every field,
 //!    so the probe does too.
-//! 3. `Done` with the blinds `[r_i]` and the product as output wires.
+//! 3. `Done` with the blinds `[r_i]` and the two inner products as output
+//!    wires.
 //!
 //! The engine's `MaskedMultiply` is not probed here: the Planner reaches it
 //! only through `FixedMul`, which needs a Mersenne prime field and is covered
@@ -16,7 +19,7 @@
 //!
 //! When the output is reconstructed — verified and agreed, which is when
 //! `on_output` fires — each party checks its own block: `revealed_i − r_i`
-//! must be the input it dealt, and dealer 0 checks the product. The result is
+//! must be the input it dealt, and dealer 0 checks the inner products. The result is
 //! one log line, `reveal_probe: N reveals verified`, which the fixture greps
 //! for; a mismatch is an error naming the wire.
 
@@ -40,8 +43,9 @@ pub struct RevealProbe<F: ProtocolField> {
     blinds: Option<Vec<FieldElement<F>>>,
     /// The public values the reveal returned.
     revealed: Option<Vec<FieldElement<F>>>,
-    /// The depth-1 product, kept until it goes out as the last output wire.
-    product: Option<FieldElement<F>>,
+    /// The depth-1 inner products, kept until they go out as the last output
+    /// wires.
+    products: Option<Vec<FieldElement<F>>>,
     circuit_started: bool,
 }
 
@@ -58,7 +62,7 @@ impl<F: ProtocolField> RevealProbe<F> {
             input_wires: HashMap::new(),
             blinds: None,
             revealed: None,
-            product: None,
+            products: None,
             circuit_started: false,
         })
     }
@@ -75,13 +79,26 @@ impl<F: ProtocolField> RevealProbe<F> {
             return Ok(OpDepthInput::Waiting);
         }
         self.circuit_started = true;
-        let wires = self.input_wires_in_dealer_order();
-        log::info!("reveal_probe: all {} dealers in; multiplying wires 0 and 1", self.num_nodes);
-        OpDepthInput::op(1, Op::Mul { x: vec![wires[0].clone()], y: vec![wires[1].clone()] })
+        let dealer_0 = &self.input_wires[&0];
+        let reversed: Vec<FieldElement<F>> = dealer_0.iter().rev().cloned().collect();
+        log::info!("reveal_probe: all {} dealers in; inner products of length 1 and {} over dealer 0's wires", self.num_nodes, self.k);
+        OpDepthInput::op(
+            1,
+            Op::DotProduct {
+                x: vec![vec![dealer_0[0].clone()], dealer_0.clone()],
+                y: vec![vec![dealer_0[1].clone()], reversed],
+            },
+        )
+    }
+
+    /// The two inner products of op-depth 1, in plaintext.
+    fn expected_products(inputs: &[FieldElement<F>]) -> [FieldElement<F>; 2] {
+        let reversed_sum = inputs.iter().zip(inputs.iter().rev()).fold(FieldElement::<F>::zero(), |acc, (a, b)| acc + a * b);
+        [&inputs[0] * &inputs[1], reversed_sum]
     }
 
     /// The check, as a function of what the run produced. `outputs` are the
-    /// `n·k` blinds followed by the product.
+    /// `n·k` blinds followed by the two inner products.
     pub fn check(
         my_id: usize,
         k: usize,
@@ -90,11 +107,11 @@ impl<F: ProtocolField> RevealProbe<F> {
         outputs: &[FieldElement<F>],
     ) -> Result<usize> {
         let total = revealed.len();
-        if outputs.len() != total + 1 {
-            bail!("expected {} output wires ({} blinds and the product), got {}", total + 1, total, outputs.len());
+        if outputs.len() != total + 2 {
+            bail!("expected {} output wires ({} blinds and two inner products), got {}", total + 2, total, outputs.len());
         }
         let blinds = &outputs[..total];
-        let product = &outputs[total];
+        let products = &outputs[total..];
         let mut verified = 0;
         for (j, x) in my_inputs.iter().enumerate() {
             let wire = my_id * k + j;
@@ -104,8 +121,8 @@ impl<F: ProtocolField> RevealProbe<F> {
             }
             verified += 1;
         }
-        if my_id == 0 && *product != &my_inputs[0] * &my_inputs[1] {
-            bail!("the product wire does not match x_0 · x_1");
+        if my_id == 0 && products != Self::expected_products(my_inputs) {
+            bail!("the inner-product wires do not match x_0 · x_1 and Σ_j x_j · x_{{k−1−j}}");
         }
         Ok(verified)
     }
@@ -114,10 +131,11 @@ impl<F: ProtocolField> RevealProbe<F> {
 #[async_trait]
 impl<F: ProtocolField> PlannerApplication<F> for RevealProbe<F> {
     fn preprocessing_count(&self) -> PlannerCounts {
-        // Op-depth 1 multiplies one gate; op-depth 2 reveals every blinded
-        // input wire. One random sharing per wire, as its blind.
+        // Op-depth 1 has two inner products of length at most k; op-depth 2
+        // reveals every blinded input wire. One random sharing per wire, as
+        // its blind.
         let wires = self.num_nodes * self.k;
-        PlannerCounts::new(vec![OpParams::new(OpType::Mul, 1), OpParams::new(OpType::Reveal, wires)], wires + 1)
+        PlannerCounts::new(vec![OpParams::new(OpType::DotProduct { len: self.k }, 2), OpParams::new(OpType::Reveal, wires)], wires + 2)
             .with_random_wires(0, wires)
     }
 
@@ -149,11 +167,11 @@ impl<F: ProtocolField> PlannerApplication<F> for RevealProbe<F> {
         match depth {
             1 => {
                 let results = result.shares()?;
-                if results.len() != 1 {
-                    bail!("unexpected multiplication completion: {} results", results.len());
+                if results.len() != 2 {
+                    bail!("unexpected inner-product completion: {} results", results.len());
                 }
-                // Keep the product as the last output wire; reveal the blinded inputs.
-                self.product = results.into_iter().next();
+                // Keep the inner products as the last output wires; reveal the blinded inputs.
+                self.products = Some(results);
                 let blinds = self.blinds.as_ref().unwrap();
                 let blinded: Vec<FieldElement<F>> = self.input_wires_in_dealer_order().iter().zip(blinds.iter()).map(|(w, r)| w + r).collect();
                 log::info!("reveal_probe: revealing {} blinded input wires", blinded.len());
@@ -165,12 +183,12 @@ impl<F: ProtocolField> PlannerApplication<F> for RevealProbe<F> {
                     bail!("unexpected reveal completion: {} values", values.len());
                 }
                 self.revealed = Some(values);
-                let Some(product) = self.product.take() else {
-                    bail!("the reveal completed before the multiplication did");
+                let Some(products) = self.products.take() else {
+                    bail!("the reveal completed before the inner products did");
                 };
                 let mut outputs = self.blinds.clone().unwrap();
-                outputs.push(product);
-                log::info!("reveal_probe: reveal complete, reconstructing {} blinds and the product", outputs.len() - 1);
+                outputs.extend(products);
+                log::info!("reveal_probe: reveal complete, reconstructing {} blinds and the inner products", outputs.len() - 2);
                 Ok(OpDepthInput::Done(outputs))
             }
             _ => bail!("unexpected completion of op-depth {}", depth),
@@ -211,34 +229,39 @@ mod tests {
     /// The probe hosted by the Planner over the engine's default field — the
     /// degree-4 extension of Mersenne-61, which is not a Mersenne prime field —
     /// against a plaintext engine: the blinds pass through as random wires,
-    /// op-depth 1 is one engine multiplication, op-depth 2 one engine reveal.
+    /// op-depth 1 is one engine inner-product batch, op-depth 2 one engine
+    /// reveal.
     #[tokio::test]
     async fn runs_through_the_planner_and_verifies() {
         use velox::{Application, DepthInput, Planner};
         type D = velox::fields::DefaultField;
         let e = |x: u64| FieldElement::<D>::from(x);
-        let (n, k) = (3, 2);
+        let (n, k) = (3, 3);
         let mut app = RevealProbe::<D>::new(n, 1, k).unwrap();
         let mine = PlannerApplication::inputs(&mut app).await;
         assert_eq!(mine.len(), k);
         let mut planner = Planner::new(app).unwrap();
         assert_eq!(planner.random_wires(), velox::RandomWires::new(0, n * k));
         let counts = planner.preprocessing_count();
-        assert_eq!((counts.gates_per_depth.clone(), counts.output), (vec![1, 0], n * k + 1));
+        assert_eq!((counts.gates_per_depth.clone(), counts.output), (vec![2, 0], n * k + 2));
+        assert_eq!(counts.dot_product_len_per_depth, vec![k, 0]);
 
         let blinds: Vec<_> = (0..n * k).map(|i| e(100 + i as u64)).collect();
         assert!(planner.on_preprocessing_complete(RandomWireShares::new(Vec::new(), blinds.clone())).await.unwrap().is_waiting());
         // Dealers 0 and 2 supply fixed values, dealer 1 is this party.
-        assert!(planner.input_sharing_termination(0, vec![e(3), e(5)]).await.unwrap().is_waiting());
-        assert!(planner.input_sharing_termination(2, vec![e(7), e(9)]).await.unwrap().is_waiting());
-        let DepthInput::Multiply { depth, x, y } = planner.input_sharing_termination(1, mine.clone()).await.unwrap() else {
-            panic!("all dealers in: the multiplication should start");
+        assert!(planner.input_sharing_termination(0, vec![e(3), e(5), e(2)]).await.unwrap().is_waiting());
+        assert!(planner.input_sharing_termination(2, vec![e(7), e(9), e(4)]).await.unwrap().is_waiting());
+        let DepthInput::DotProduct { depth, x, y } = planner.input_sharing_termination(1, mine.clone()).await.unwrap() else {
+            panic!("all dealers in: the inner products should start");
         };
-        assert_eq!((depth, x.len()), (1, 1));
+        assert_eq!((depth, x.len()), (1, 2));
+        assert_eq!(x[0], vec![e(3), e(0), e(0)], "the length-1 pair is padded with zeros");
+        assert_eq!(y[1], vec![e(2), e(5), e(3)], "dealer 0's wires, reversed");
 
-        let product = &x[0] * &y[0];
-        let DepthInput::Reveal { depth, values } = planner.on_depth_complete(1, vec![product.clone()]).await.unwrap() else {
-            panic!("the product should trigger the reveal");
+        let products: Vec<_> = x.iter().zip(&y).map(|(a, b)| a.iter().zip(b).fold(e(0), |acc, (u, v)| acc + u * v)).collect();
+        assert_eq!(products, vec![e(15), e(3 * 2 + 5 * 5 + 2 * 3)]);
+        let DepthInput::Reveal { depth, values } = planner.on_depth_complete(1, products.clone()).await.unwrap() else {
+            panic!("the inner products should trigger the reveal");
         };
         assert_eq!((depth, values.len()), (2, n * k));
         assert_eq!(values[0], e(3) + &blinds[0], "each wire is revealed under its blind");
@@ -246,8 +269,8 @@ mod tests {
         let DepthInput::Done(outputs) = planner.on_reveal_complete(2, values).await.unwrap() else {
             panic!("the reveal should finish the circuit");
         };
-        assert_eq!(outputs.len(), n * k + 1);
-        assert_eq!(outputs[n * k], product);
+        assert_eq!(outputs.len(), n * k + 2);
+        assert_eq!(outputs[n * k..], products[..]);
         planner.on_output(outputs).await.unwrap();
     }
 
@@ -258,7 +281,7 @@ mod tests {
         let blinds: Vec<_> = (0..4).map(|i| elem(10 + i)).collect();
         let mut revealed: Vec<_> = vec![&mine[0] + &blinds[0], &mine[1] + &blinds[1], elem(0), elem(0)];
         let mut outputs = blinds.clone();
-        outputs.push(elem(15));
+        outputs.extend([elem(15), elem(30)]);
         assert_eq!(RevealProbe::<F>::check(my_id, k, &mine, &revealed, &outputs).unwrap(), 2);
 
         revealed[1] = &revealed[1] + elem(1);
@@ -266,8 +289,8 @@ mod tests {
         assert!(err.to_string().contains("wire 1"), "{err}");
 
         revealed[1] = &revealed[1] - elem(1);
-        outputs[4] = elem(16);
-        assert!(RevealProbe::<F>::check(my_id, k, &mine, &revealed, &outputs).unwrap_err().to_string().contains("product"));
+        outputs[5] = elem(31);
+        assert!(RevealProbe::<F>::check(my_id, k, &mine, &revealed, &outputs).unwrap_err().to_string().contains("inner-product"));
         assert!(RevealProbe::<F>::check(1, k, &mine, &revealed, &outputs).is_err(), "party 1's block is zeros here");
     }
 }

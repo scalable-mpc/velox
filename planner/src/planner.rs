@@ -158,6 +158,7 @@ impl<F: ProtocolField, A: PlannerApplication<F>> Planner<F, A> {
                 EngineOperands::Reveal(values) => DepthInput::reveal(depth, values),
                 EngineOperands::Multiply { x, y } => DepthInput::multiply(depth, x, y),
                 EngineOperands::MaskedMultiply { x, y, mask } => DepthInput::masked_multiply(depth, x, y, mask),
+                EngineOperands::DotProduct { x, y } => DepthInput::dot_product(depth, x, y),
             };
         }
 

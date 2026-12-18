@@ -250,7 +250,7 @@ mod tests {
                     assert_eq!(planned.engine_op, EngineOperationType::Reveal);
                     v
                 }
-                EngineOperands::MaskedMultiply { .. } => unreachable!(),
+                EngineOperands::MaskedMultiply { .. } | EngineOperands::DotProduct { .. } => unreachable!(),
             };
             op.on_step_complete(step, results).unwrap();
         }

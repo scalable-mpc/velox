@@ -322,6 +322,38 @@ fn reveal_mask_reveal_mul_and_add() {
     assert_eq!(signed_all(&results[3]), xs.iter().zip(ys.iter()).map(|(x, y)| x + y).collect::<Vec<_>>());
 }
 
+/// `DotProduct` with pairs of different lengths, under a declaration with a
+/// longer length: the Planner pads the short vectors with zeros, sends one
+/// inner-product batch, and declares the length at that engine depth only.
+/// The op needs no Mersenne field, so it also runs over the engine's
+/// default field.
+#[test]
+fn dot_product_pads_short_pairs() {
+    fn go<F: ProtocolField>(e: impl Fn(u64) -> E<F> + Send + Copy + 'static) {
+        let es = move |v: &[u64]| v.iter().map(|x| e(*x)).collect::<Vec<_>>();
+        let counts = PlannerCounts::new(vec![OpParams::new(OpType::Mul, 1), OpParams::new(OpType::DotProduct { len: 6 }, 3)], 0);
+        let script = Script::<F>::new(counts)
+            .then(move |_| OpDepthInput::Op { depth: 1, op: Op::Mul { x: es(&[2]), y: es(&[3]) } })
+            .then(move |_| OpDepthInput::Op {
+                depth: 2,
+                op: Op::DotProduct {
+                    x: vec![es(&[1, 2, 3, 4]), es(&[5]), Vec::new()],
+                    y: vec![es(&[10, 20, 30, 40]), es(&[7]), Vec::new()],
+                },
+            });
+        let mut planner = Planner::new(script).unwrap();
+        let pc = planner.preprocessing_count();
+        assert_eq!((pc.gates_per_depth.clone(), pc.dot_product_len_per_depth.clone()), (vec![1, 3], vec![0, 6]));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let batches = rt.block_on(run(&mut planner, 5));
+        assert_eq!(batches, vec![Batch::Multiply(1, 1), Batch::DotProduct(2, 3)]);
+        let OpResult::Shares(sums) = &planner.app().results[1] else { panic!("DotProduct returns shares") };
+        assert_eq!(sums, &vec![e(300), e(35), e(0)]);
+    }
+    go::<Mersenne61Field>(|v| E::<Mersenne61Field>::from(v));
+    go::<fields::DefaultField>(|v| E::<fields::DefaultField>::from(v));
+}
+
 /// Over a non-Mersenne field — here the degree-4 extension of Mersenne-61,
 /// the engine's default — the Planner runs `Mul`, `Add` and `Reveal`, asks
 /// for no random bits of its own, and passes the application's through; a

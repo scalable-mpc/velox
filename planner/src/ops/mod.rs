@@ -1,8 +1,8 @@
 //! The operations, one file each, all on one template.
 //!
 //! An op-depth runs one vector operation, and an operation is a fixed list
-//! of *steps*, each one batch the engine runs: a reveal, a multiply, or a
-//! masked multiply. The op says what goes
+//! of *steps*, each one batch the engine runs: a reveal, a multiply, a
+//! masked multiply, or a batch of inner products. The op says what goes
 //! into each step ([`operands`](Operation::operands)), takes what comes
 //! back ([`on_step_complete`](Operation::on_step_complete)), and when its
 //! last step has run turns its state into the application's result
@@ -53,6 +53,7 @@ pub mod add;
 pub mod canonical_mod;
 pub mod canonical_mod2m;
 pub mod compare;
+pub mod dot_product;
 pub mod drelu;
 pub mod fixed_mul;
 pub mod fixed_point;
@@ -69,12 +70,14 @@ pub mod uniform_mask;
 /// Shorthand every op file uses.
 pub(crate) type E<F> = FieldElement<F>;
 
-/// The three things the engine can run.
+/// The four things the engine can run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EngineOperationType {
     Reveal,
     Multiply,
     MaskedMultiply,
+    /// Inner products, one gate for each pair of vectors.
+    DotProduct,
 }
 
 /// One step of an op, engine-agnostic: which batch the engine runs, and
@@ -99,6 +102,7 @@ pub fn steps_of(op_type: OpType, mask_bits: Option<usize>) -> Vec<OpStep> {
     let bits = || mask_bits.expect("an op type with edaBits planned over a field without uniform masks");
     match op_type {
         OpType::Mul => mul::steps(),
+        OpType::DotProduct { .. } => dot_product::steps(),
         OpType::Add => add::steps(),
         OpType::Reveal => reveal::steps(),
         OpType::MaskReveal => mask_reveal::steps(),
@@ -119,6 +123,8 @@ pub enum EngineOperands<F: ProtocolField> {
     Reveal(Vec<E<F>>),
     Multiply { x: Vec<E<F>>, y: Vec<E<F>> },
     MaskedMultiply { x: Vec<E<F>>, y: Vec<E<F>>, mask: Vec<E<F>> },
+    /// All the vectors have the same length.
+    DotProduct { x: Vec<Vec<E<F>>>, y: Vec<Vec<E<F>>> },
 }
 
 impl<F: ProtocolField> EngineOperands<F> {
@@ -127,6 +133,7 @@ impl<F: ProtocolField> EngineOperands<F> {
             EngineOperands::Reveal(_) => EngineOperationType::Reveal,
             EngineOperands::Multiply { .. } => EngineOperationType::Multiply,
             EngineOperands::MaskedMultiply { .. } => EngineOperationType::MaskedMultiply,
+            EngineOperands::DotProduct { .. } => EngineOperationType::DotProduct,
         }
     }
 
@@ -135,6 +142,7 @@ impl<F: ProtocolField> EngineOperands<F> {
         match self {
             EngineOperands::Reveal(v) => v.len(),
             EngineOperands::Multiply { x, .. } | EngineOperands::MaskedMultiply { x, .. } => x.len(),
+            EngineOperands::DotProduct { x, .. } => x.len(),
         }
     }
 
@@ -180,6 +188,7 @@ pub fn build<F: ProtocolField>(
     };
     Ok(match op {
         Op::Mul { x, y } => Box::new(mul::Mul::new(x, y)),
+        Op::DotProduct { x, y } => Box::new(dot_product::DotProduct::new(x, y)),
         Op::Add { x, y } => Box::new(add::Add::new(x, y)),
         Op::Reveal { x } => Box::new(reveal::Reveal::new(x)),
         Op::MaskReveal { x } => Box::new(mask_reveal::MaskReveal::new(x, draw(n)?)),

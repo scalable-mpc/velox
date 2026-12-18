@@ -103,6 +103,9 @@ impl Plan {
             if let Err(e) = params.op_type.check_field(p_bits, mask_bits.is_some()) {
                 bail!("op-depth {}: {}", index + 1, e);
             }
+            if params.op_type == (OpType::DotProduct { len: 0 }) {
+                bail!("op-depth {} declares inner products of length 0", index + 1);
+            }
             if let (OpType::Mod2m { m }, Some(p_bits)) = (params.op_type, p_bits) {
                 if let Err(e) = mod2m::check_m(m, p_bits) {
                     bail!("op-depth {}: {}", index + 1, e);
@@ -189,20 +192,28 @@ impl Plan {
     }
 
     /// The engine's profile: plain and masked gates per engine depth, 0 at
-    /// a reveal depth.
+    /// a reveal depth, and the length of the inner products per engine
+    /// depth, 0 at a depth with scalar gates.
     pub fn preprocessing_counts(&self) -> PreprocessingCounts {
         let mut gates = Vec::with_capacity(self.engine_depths());
         let mut masked = Vec::with_capacity(self.engine_depths());
-        for round in self.prefix.iter().chain(self.op_depths.iter().flat_map(|d| d.rounds.iter())) {
+        let mut dot_product_lens = Vec::with_capacity(self.engine_depths());
+        let prefix = self.prefix.iter().map(|round| (round, None));
+        let op_rounds = self.op_depths.iter().flat_map(|d| d.rounds.iter().map(move |round| (round, Some(d.params.op_type))));
+        for (round, op_type) in prefix.chain(op_rounds) {
             let (plain, mask) = match round.step.engine_op {
-                EngineOperationType::Multiply => (round.gates, 0),
+                EngineOperationType::Multiply | EngineOperationType::DotProduct => (round.gates, 0),
                 EngineOperationType::MaskedMultiply => (0, round.gates),
                 EngineOperationType::Reveal => (0, 0),
             };
             gates.push(plain);
             masked.push(mask);
+            dot_product_lens.push(match op_type {
+                Some(OpType::DotProduct { len }) => len,
+                _ => 0,
+            });
         }
-        PreprocessingCounts::new(gates, self.output).with_masked_gates(masked)
+        PreprocessingCounts::new(gates, self.output).with_masked_gates(masked).with_dot_products(dot_product_lens)
     }
 
     /// The engine's random wires: the Planner's bits on top of the
@@ -351,6 +362,25 @@ mod tests {
         // A prime of another shape has no uniform masks.
         let err = Plan::compile(&PlannerCounts::new(vec![OpParams::new(OpType::MaskReveal, 1)], 0), None, Some(101)).unwrap_err();
         assert!(err.to_string().contains("uniform masks"), "{err}");
+    }
+
+    /// An inner-product depth is one engine depth of plain gates, and its
+    /// declared length goes to the engine at that depth only.
+    #[test]
+    fn a_dot_product_depth_declares_its_length() {
+        let counts = PlannerCounts::new(
+            vec![OpParams::new(OpType::Mul, 2), OpParams::new(OpType::DotProduct { len: 7 }, 3), OpParams::new(OpType::Reveal, 1)],
+            0,
+        );
+        let plan = Plan::compile(&counts, None, None).unwrap();
+        assert_eq!(rounds(OpType::DotProduct { len: 7 }, 61), 1);
+        let pc = plan.preprocessing_counts();
+        assert_eq!(pc.gates_per_depth, vec![2, 3, 0]);
+        assert_eq!(pc.dot_product_len_per_depth, vec![0, 7, 0]);
+        assert_eq!(pc.verified_terms(), 2 + 3 * 7);
+        assert_eq!(plan.random_wires(), RandomWires::new(0, 0));
+        let err = Plan::compile(&PlannerCounts::new(vec![OpParams::new(OpType::DotProduct { len: 0 }, 1)], 0), None, None).unwrap_err();
+        assert!(err.to_string().starts_with("op-depth 1 declares inner products of length 0"), "{err}");
     }
 
     #[test]
