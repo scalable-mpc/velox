@@ -13,6 +13,7 @@
 //! | `Add` only | 0 |
 //! | `Mul`, `DotProduct`, `Reveal`, `MaskReveal`, `Truncate`, `FixedMul` only | 1 |
 //! | `Compare`, `ComparePub` | 2 + carry-tree levels (8 at p_bits = 61, 7 at 31) |
+//! | `CompareShort { k }` | 1 + ⌈log₂ k⌉ (5 at k = 16) |
 //! | `Max`, `Min`, `MaxPub`, `MinPub` | one more |
 //!
 //! # Layers, top to bottom

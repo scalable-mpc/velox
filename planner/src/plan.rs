@@ -22,7 +22,7 @@ use crate::{
         engine::{PreprocessingCounts, RandomWires},
     },
     ops::{
-        self, mod2m,
+        self, compare_short, mod2m,
         uniform_mask::{self, MaskShape},
         EngineOperationType, OpStep,
     },
@@ -108,6 +108,11 @@ impl Plan {
             }
             if let (OpType::Mod2m { m }, Some(p_bits)) = (params.op_type, p_bits) {
                 if let Err(e) = mod2m::check_m(m, p_bits) {
+                    bail!("op-depth {}: {}", index + 1, e);
+                }
+            }
+            if let (OpType::CompareShort { k }, Some(p_bits)) = (params.op_type, p_bits) {
+                if let Err(e) = compare_short::check_k(k, p_bits) {
                     bail!("op-depth {}: {}", index + 1, e);
                 }
             }
@@ -266,6 +271,8 @@ mod tests {
             assert_eq!(rounds(op_type, 31), 8, "{op_type:?}");
         }
         // A reveal, then ⌈log₂ m⌉ tree levels.
+        assert_eq!(rounds(OpType::CompareShort { k: 16 }, 61), 5);
+        assert_eq!(rounds(OpType::CompareShort { k: 19 }, 61), 6);
         assert_eq!(rounds(OpType::Mod2m { m: 1 }, 127), 1);
         assert_eq!(rounds(OpType::Mod2m { m: 8 }, 127), 4);
         assert_eq!(rounds(OpType::Mod2m { m: 63 }, 127), 7);
@@ -283,6 +290,20 @@ mod tests {
         }
         let plan = compile(63, 127).unwrap();
         assert_eq!(plan.planner_bits(), 127, "one edaBit");
+    }
+
+    /// A `CompareShort` whose `k` the field cannot mask is refused before
+    /// preprocessing, naming the op-depth. It takes one edaBit per element.
+    #[test]
+    fn compare_short_out_of_range_is_refused_at_compile() {
+        let compile = |k, p_bits| Plan::compile(&PlannerCounts::new(vec![OpParams::new(OpType::CompareShort { k }, 3)], 0), Some(p_bits), None);
+        let plan = compile(16, 61).unwrap();
+        assert_eq!(plan.planner_bits(), 3 * 61);
+        assert_eq!(plan.preprocessing_counts().gates_per_depth, vec![0, 8 * 3, 7 * 3, 3 * 3, 3]);
+        for (k, p_bits) in [(0, 61), (20, 61), (1, 31)] {
+            let err = compile(k, p_bits).unwrap_err();
+            assert!(err.to_string().starts_with("op-depth 1: CompareShort"), "k={k} p_bits={p_bits}: {err}");
+        }
     }
 
     /// `CanonicalMod2m` takes `1 ≤ m < mask_bits` for the edaBit width

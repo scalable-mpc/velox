@@ -723,3 +723,68 @@ fn mod2m_randomised_at_127_bits() {
     xs.extend([0, 1, (1 << 63) - 1, 1 << 63, (1 << 64) - 1, limit - 1]);
     mod2m::<Mersenne127Field>(vec![(63, xs.clone()), (1, xs.clone()), (86, xs)], 0x1618);
 }
+
+/// Runs one `CompareShort` op-depth per `(k, pairs)` case and checks every
+/// result against `[a < b]`, and every engine batch against the plan: a
+/// reveal, then the carry tree's levels over `k` bits.
+fn compare_short<F: ProtocolField + MersennePrimeField>(cases: Vec<(usize, Vec<(u128, u128)>)>, seed: u64) {
+    let ops = cases.iter().map(|(k, pairs)| OpParams::new(OpType::CompareShort { k: *k }, pairs.len())).collect();
+    let mut script = Script::<F>::new(PlannerCounts::new(ops, 0));
+    for (i, (k, pairs)) in cases.iter().cloned().enumerate() {
+        script = script.then(move |_| OpDepthInput::Op {
+            depth: i + 1,
+            op: Op::CompareShort {
+                a: pairs.iter().map(|(a, _)| from_u128::<F>(*a)).collect(),
+                b: pairs.iter().map(|(_, b)| from_u128::<F>(*b)).collect(),
+                k,
+            },
+        });
+    }
+    let mut planner = Planner::new(script).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let batches = rt.block_on(run(&mut planner, seed));
+
+    let mut want_batches = Vec::new();
+    for (k, pairs) in &cases {
+        want_batches.push(Batch::Reveal(want_batches.len() + 1, pairs.len()));
+        for width in CarryTree::new(*k).level_widths() {
+            want_batches.push(Batch::Multiply(want_batches.len() + 1, width * pairs.len()));
+        }
+    }
+    assert_eq!(batches, want_batches);
+
+    for ((k, pairs), result) in cases.iter().zip(&planner.app().results) {
+        let OpResult::Shares(got) = result else { panic!("CompareShort returns shares") };
+        for ((a, b), e) in pairs.iter().zip(got) {
+            assert_eq!(F::to_canonical_u128(e), u128::from(a < b), "[{a} < {b}] at k = {k}, p_bits = {}", F::BITS);
+        }
+    }
+}
+
+/// Every pair at k = 1..=4, and the bounds at k = 16 (the inference) and
+/// k = 19 (the largest k over M61).
+#[test]
+fn compare_short_exhaustive_and_at_the_bounds() {
+    let mut cases: Vec<(usize, Vec<(u128, u128)>)> =
+        (1..=4).map(|k| (k, (0..1u128 << k).flat_map(|a| (0..1u128 << k).map(move |b| (a, b))).collect())).collect();
+    for k in [16usize, 19] {
+        let top = (1u128 << k) - 1;
+        cases.push((k, vec![(0, 0), (0, 1), (1, 0), (0, top), (top, 0), (top, top), (top - 1, top), (top, top - 1), (12345, 12345)]));
+    }
+    compare_short::<Mersenne61Field>(cases, 0x5151);
+}
+
+/// Random pairs at k = 16 and 19 over M61, and at k = 85 (the largest)
+/// over M127.
+#[test]
+fn compare_short_randomised() {
+    let mut rng = Rng(0x7a7a);
+    let mut pairs = |k: usize, n: usize| -> Vec<(u128, u128)> {
+        let mut draw = || (((rng.next() as u128) << 64) | rng.next() as u128) % (1u128 << k);
+        (0..n).map(|_| (draw(), draw())).collect()
+    };
+    let m61 = vec![(16, pairs(16, 500)), (19, pairs(19, 500))];
+    let m127 = vec![(85, pairs(85, 300))];
+    compare_short::<Mersenne61Field>(m61, 0x1234);
+    compare_short::<Mersenne127Field>(m127, 0x4321);
+}

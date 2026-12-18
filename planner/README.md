@@ -38,7 +38,7 @@ The Planner is generic over every protocol field. Each op type has a
   Planner runs the uniform-mask prefix (`ops::uniform_mask`) before op-depth
   1: it tests candidate edaBits with 6 multiplications each and keeps those
   below `p`.
-- `Mersenne` — the comparison family, `Truncate`, `FixedMul` and `Mod2m`
+- `Mersenne` — the comparison family, `CompareShort`, `Truncate`, `FixedMul` and `Mod2m`
   need `p = 2^p_bits − 1` (p_bits = 61, 31 or 127), because they depend on
   `bits(p − b) = ¬bits(b)` and `msb(v) = lsb(2v)`.
 
@@ -195,7 +195,7 @@ over another field makes `Planner::new` fail with a message naming the op;
 
 | Variant | Produced by | Meaning |
 |---|---|---|
-| `Shares(Vec)` | `Mul`, `DotProduct`, `Add`, `Compare*`, `Max*`, `Min*`, `Truncate`, `FixedMul`, `Mod2m`, `LessThanPub`, `CanonicalMod2m`, `CanonicalMod` | degree-`t` sharings, elementwise in operand order |
+| `Shares(Vec)` | `Mul`, `DotProduct`, `Add`, `Compare*` (with `CompareShort`), `Max*`, `Min*`, `Truncate`, `FixedMul`, `Mod2m`, `LessThanPub`, `CanonicalMod2m`, `CanonicalMod` | degree-`t` sharings, elementwise in operand order |
 | `Public(Vec)` | `Reveal` | field elements every party holds identically |
 | `Masked { public, mask }` | `MaskReveal` | the public `x_i + r_i` and, alongside, the `EdaBit` of each `r_i` (its sharing and its bit sharings) |
 
@@ -238,6 +238,7 @@ brackets where they differ. "Rounds" is engine depths, i.e. network round trips.
 | `MaskReveal { x }` | `Masked{x+r, eda(r)}` | 1 | reveal | 0 | 1 | — |
 | `Truncate { x, d }` | `Shares(Trunc_d(x) ± 2)` | 1 | reveal of `x + 2^{p_bits−2} + r` | 0 | 1 | `|x| < 2^{p_bits−2}` |
 | `FixedMul { x, y, d }` | `Shares(Trunc_d(x·y) ± 2)` | 1 | masked multiply, mask `r + 2^{p_bits−2}` | 1 (masked) | 1 | `|x·y| < 2^{p_bits−2}` |
+| `CompareShort { a, b, k }` | `Shares([a < b])`, exact | `1 + ⌈log₂ k⌉` (5 at k = 16) | `Mod2m { m: k }` on `v = 2^k + a − b`, then locally `1 − (v − v mod 2^k) · 2^{−k}` | 19 at k = 16 | 1 | `0 ≤ a, b < 2^k`, `1 ≤ k ≤ p_bits − 42` (19 at p_bits = 61); statistical, `2^{−40}` |
 | `Mod2m { x, m }` | `Shares(x mod 2^m)`, exact | `1 + ⌈log₂ m⌉` (7 at m = 63) | reveal of `x + r` (edaBit without its top bit), `⌈log₂ m⌉` tree levels on the low `m` bits | 88 at m = 63 | 1 | `0 ≤ x < 2^{p_bits−41}`, `1 ≤ m ≤ p_bits − 41`; statistical, `2^{−40}` |
 | `LessThanPub { x, c }` | `Shares([x < c])`, exact | `1 + ⌈log₂ mask_bits⌉`: 6 at mask_bits = 23, 7 [6] | reveal of `x + r`, then two carry trees side by side over the bits of `r` (`[a < r]`, `[b < r]` with `b = a − c`) | 58 at mask_bits = 23, 170 [82] | 1 | `x`, `c` any values in `[0, p)`; a field with uniform masks (ML-DSA or Mersenne) |
 | `CanonicalMod2m { x, m }` | `Shares(x mod 2^m)`, exact | `2 + ⌈log₂ mask_bits⌉`: 7 at mask_bits = 23 | reveal of `x + r`; the wrap tree `[a < r]` (mask_bits bits) and two `m`-bit trees side by side; 1 multiply to select | 36 at mask_bits = 23, m = 4 | 1 | `x` any value in `[0, p)`, `1 ≤ m < mask_bits`; a field with uniform masks |
@@ -346,6 +347,7 @@ bits dropped.
 | `Add` | `x, y` |
 | `Compare` | `a, b` |
 | `ComparePub` | `a, c` |
+| `CompareShort` | `a, b, k` |
 | `Max` / `Min` | `a, b` |
 | `MaxPub` / `MinPub` | `a, c` |
 | `Reveal` | `x` |
@@ -364,7 +366,7 @@ compared to); `validate(p_bits: Option<usize>, has_masks: bool) -> Result<()>`
 `F::MERSENNE_BITS`, `has_masks` says whether the field has uniform masks;
 `d ∈ 1..=p_bits−3`). `Debug` prints `Type(n elements[, d=…])`.
 
-**`enum OpType`** — `Mul, DotProduct { len }, Add, Compare, ComparePub, Max, Min, MaxPub, MinPub, Reveal, MaskReveal, Truncate, FixedMul, Mod2m { m }, LessThanPub, CanonicalMod2m { m }, CanonicalMod { d }`.
+**`enum OpType`** — `Mul, DotProduct { len }, Add, Compare, ComparePub, CompareShort { k }, Max, Min, MaxPub, MinPub, Reveal, MaskReveal, Truncate, FixedMul, Mod2m { m }, LessThanPub, CanonicalMod2m { m }, CanonicalMod { d }`.
 `len` of `DotProduct` is its longest vector, which sizes the verification of
 the engine depth.
 `Copy + Eq + Hash`. `field_class()` is `Any` for `Mul`, `DotProduct`, `Add`, `Reveal`,
@@ -552,6 +554,7 @@ steps, preprocessing) → `steps()` → the struct → `impl Operation`.
 | `mask_reveal.rs` | `MaskReveal` | `x, eda, out` | 0: reveal `x + r` |
 | `truncate.rs` | `Truncate` | `x, d, eda, out` | 0: reveal `x + 2^{p_bits−2} + r`; `unmask` on completion |
 | `fixed_mul.rs` | `FixedMul` | `x, y, d, eda, out` | 0: masked multiply with mask `r + 2^{p_bits−2}`; `unmask` on completion |
+| `compare_short.rs` | `CompareShort` | `v, k, mod2m` | the steps of its `Mod2m { m: k }` on `v = 2^k + a − b`; then `1 − (v − v mod 2^k)·2^{−k}` |
 | `mod2m.rs` | `Mod2m` | `tree, x, m, eda, c_low, slots, out` | 0: reveal `x + r`; 1..L: tree levels on `c mod 2^m` and `¬[r_i]`; then `c' − [r_lo] + 2^m·[u]` |
 | `less_than_pub.rs` | `LessThanPub` | `tree, x, c, eda, a_below_c, slots, out` | 0: reveal `x + r`; 1..L: the levels of the `[a < r]` and `[b < r]` trees, side by side; then `[a < c] + carry_a − carry_b` |
 | `canonical_mod2m.rs` | `CanonicalMod2m` | `wrap_tree, low_tree, x, m, eda, slots, a_low, w, m0, m1, out` | 0: reveal `x + r`; 1..L: the wrap tree and the two low trees, side by side; L+1: multiply `[w]·([m₁] − [m₀])`; then `[m₀] +` the product |

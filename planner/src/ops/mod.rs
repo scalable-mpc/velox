@@ -18,8 +18,8 @@
 //! 2. `steps(..)`: the op's steps — the one thing the plan (which sizes
 //!    the engine's preprocessing from them) and the op share. Its argument
 //!    is what the step count depends on: the edaBit width for the
-//!    comparison family and `LessThanPub`,
-//!    `m` for `Mod2m`, the prime's `MaskShape` for the uniform-mask prefix,
+//!    comparison family and `LessThanPub`, `m` for `Mod2m`, `k` for
+//!    `CompareShort`, the prime's `MaskShape` for the uniform-mask prefix,
 //!    and none for the one-step ops;
 //! 3. the state struct — inputs, preprocessing drawn, intermediates, output,
 //!    in step order;
@@ -53,6 +53,7 @@ pub mod add;
 pub mod canonical_mod;
 pub mod canonical_mod2m;
 pub mod compare;
+pub mod compare_short;
 pub mod dot_product;
 pub mod drelu;
 pub mod fixed_mul;
@@ -109,6 +110,7 @@ pub fn steps_of(op_type: OpType, mask_bits: Option<usize>) -> Vec<OpStep> {
         OpType::Truncate => truncate::steps(),
         OpType::FixedMul => fixed_mul::steps(),
         OpType::Mod2m { m } => mod2m::steps(m),
+        OpType::CompareShort { k } => compare_short::steps(k),
         OpType::Compare | OpType::ComparePub => compare::steps(bits()),
         OpType::Max | OpType::MaxPub => max::steps(bits()),
         OpType::Min | OpType::MinPub => min::steps(bits()),
@@ -195,6 +197,7 @@ pub fn build<F: ProtocolField>(
         Op::Truncate { x, d } => Box::new(truncate::Truncate::new(x, d, draw(n)?)),
         Op::FixedMul { x, y, d } => Box::new(fixed_mul::FixedMul::new(x, y, d, draw(n)?)),
         Op::Mod2m { x, m } => Box::new(mod2m::Mod2m::new(x, m, draw(n)?)),
+        Op::CompareShort { a, b, k } => Box::new(compare_short::CompareShort::new(a, b, k, draw(n)?)),
         Op::Compare { a, b } | Op::ComparePub { a, c: b } => Box::new(compare::Compare::new(a, b, draw(n)?)),
         Op::Max { a, b } | Op::MaxPub { a, c: b } => Box::new(max::Max::new(a, b, draw(n)?)),
         Op::Min { a, b } | Op::MinPub { a, c: b } => Box::new(min::Min::new(a, b, draw(n)?)),

@@ -16,7 +16,7 @@ use fields::ProtocolField;
 use lambdaworks_math::field::element::FieldElement;
 
 use crate::{
-    ops::{dot_product, mod2m},
+    ops::{compare_short, dot_product, mod2m},
     primitives::edabit::EdaBit,
 };
 
@@ -136,6 +136,10 @@ pub enum Op<F: ProtocolField> {
     Compare { a: Vec<FieldElement<F>>, b: Vec<FieldElement<F>> },
     /// `[a < c]` for public `c`.
     ComparePub { a: Vec<FieldElement<F>>, c: Vec<FieldElement<F>> },
+    /// `[a < b]` for short values `a, b` in `[0, 2^k)`, with a carry tree of
+    /// `k` bits: `1 + ⌈log₂ k⌉` rounds. `1 ≤ k ≤ p_bits − 2 − κ` (κ = 40), so
+    /// up to 19 over M61.
+    CompareShort { a: Vec<FieldElement<F>>, b: Vec<FieldElement<F>>, k: usize },
     Max { a: Vec<FieldElement<F>>, b: Vec<FieldElement<F>> },
     Min { a: Vec<FieldElement<F>>, b: Vec<FieldElement<F>> },
     /// `max(a, c)` for public `c`; `Relu(x)` is `MaxPub(x, 0)`.
@@ -181,6 +185,8 @@ pub enum OpType {
     Add,
     Compare,
     ComparePub,
+    /// `k` is part of the type: the carry tree's levels depend on it.
+    CompareShort { k: usize },
     Max,
     Min,
     MaxPub,
@@ -257,6 +263,7 @@ impl<F: ProtocolField> Op<F> {
             Op::Add { .. } => OpType::Add,
             Op::Compare { .. } => OpType::Compare,
             Op::ComparePub { .. } => OpType::ComparePub,
+            Op::CompareShort { k, .. } => OpType::CompareShort { k: *k },
             Op::Max { .. } => OpType::Max,
             Op::Min { .. } => OpType::Min,
             Op::MaxPub { .. } => OpType::MaxPub,
@@ -278,7 +285,7 @@ impl<F: ProtocolField> Op<F> {
             Op::Mul { x, .. } | Op::Add { x, .. } | Op::Reveal { x } | Op::MaskReveal { x }
             | Op::Truncate { x, .. } | Op::FixedMul { x, .. } | Op::Mod2m { x, .. } | Op::LessThanPub { x, .. }
             | Op::CanonicalMod2m { x, .. } | Op::CanonicalMod { x, .. } => x.len(),
-            Op::Compare { a, .. } | Op::ComparePub { a, .. } | Op::Max { a, .. } | Op::Min { a, .. }
+            Op::Compare { a, .. } | Op::ComparePub { a, .. } | Op::CompareShort { a, .. } | Op::Max { a, .. } | Op::Min { a, .. }
             | Op::MaxPub { a, .. } | Op::MinPub { a, .. } => a.len(),
             Op::DotProduct { x, .. } => x.len(),
         }
@@ -323,6 +330,10 @@ impl<F: ProtocolField> Op<F> {
                 Self::check_d(*d, p_bits.expect("checked above"))
             }
             Op::Mod2m { m, .. } => mod2m::check_m(*m, p_bits.expect("checked above")),
+            Op::CompareShort { a, b, k } => {
+                pair(a.len(), b.len(), "a, b")?;
+                compare_short::check_k(*k, p_bits.expect("checked above"))
+            }
             Op::LessThanPub { x, c } => pair(x.len(), c.len(), "x, c"),
             // `covers` makes the run use the declared `m`, and `Plan::compile` checked it.
             Op::CanonicalMod2m { .. } | Op::CanonicalMod { .. } => Ok(()),
@@ -345,6 +356,7 @@ impl<F: ProtocolField> std::fmt::Debug for Op<F> {
         match self {
             Op::Truncate { d, .. } | Op::FixedMul { d, .. } => write!(f, "{:?}({} elements, d={})", self.op_type(), self.len(), d),
             Op::Mod2m { m, .. } => write!(f, "Mod2m({} elements, m={})", self.len(), m),
+            Op::CompareShort { k, .. } => write!(f, "CompareShort({} elements, k={})", self.len(), k),
             Op::CanonicalMod2m { m, .. } => write!(f, "CanonicalMod2m({} elements, m={})", self.len(), m),
             Op::CanonicalMod { d, .. } => write!(f, "CanonicalMod({} elements, d={})", self.len(), d),
             Op::DotProduct { x, y } => write!(f, "DotProduct({} elements, len={})", self.len(), dot_product::gate_len(x, y)),
@@ -493,6 +505,26 @@ mod tests {
         assert_eq!(mod2m(7).params(), OpParams::new(OpType::Mod2m { m: 7 }, 2));
         assert_eq!(OpParams::new(OpType::Mod2m { m: 7 }, 5).edabits(), 5);
         assert_eq!(format!("{:?}", mod2m(7)), "Mod2m(2 elements, m=7)");
+    }
+
+    /// `1 ≤ k ≤ p_bits − 2 − κ`: up to 19 at p_bits = 61, up to 85 at
+    /// p_bits = 127, none at p_bits = 31, and only over a Mersenne prime
+    /// field.
+    #[test]
+    fn compare_short_validation() {
+        let op = |k| Op::<F>::CompareShort { a: v(2), b: v(2), k };
+        assert!(op(1).validate(Some(61), true).is_ok());
+        assert!(op(19).validate(Some(61), true).is_ok());
+        assert!(op(0).validate(Some(61), true).is_err());
+        assert!(op(20).validate(Some(61), true).unwrap_err().to_string().contains("outside 1..=19"));
+        assert!(op(85).validate(Some(127), true).is_ok());
+        assert!(op(86).validate(Some(127), true).is_err());
+        assert!(op(1).validate(Some(31), true).unwrap_err().to_string().contains("p_bits = 31"));
+        assert!(op(1).validate(None, true).unwrap_err().to_string().contains("Mersenne"));
+        assert!(Op::<F>::CompareShort { a: v(2), b: v(3), k: 4 }.validate(Some(61), true).is_err());
+        assert_eq!(op(16).params(), OpParams::new(OpType::CompareShort { k: 16 }, 2));
+        assert_eq!(op(16).params().edabits(), 2);
+        assert_eq!(format!("{:?}", op(16)), "CompareShort(2 elements, k=16)");
     }
 
     #[test]
