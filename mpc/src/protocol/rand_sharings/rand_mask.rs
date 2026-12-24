@@ -130,8 +130,14 @@ impl<F: ProtocolField, A: Application<F>> Context<F, A>{
         self.verify_protocol_termination().await;
     }
     
+    /// Unmask the output once the masks of every dealer are open and the
+    /// masked output is agreed on, in either order.
     pub async fn verify_protocol_termination(&mut self){
-        if self.output_mask_state.acs_recon_set.len() == 0 && !self.output_mask_state.output_delivered{
+        let dealers = self.rand_sharings_state.acs_output.len();
+        if self.output_mask_state.output_delivered || dealers == 0 || self.output_mask_state.public_reconstruction_outputs.len() < dealers{
+            return;
+        }
+        if let Some(masked_outputs) = self.mult_state.output_layer.agreed_masked_output.clone(){
             self.output_mask_state.output_delivered = true;
             // Reconstruct random sharings as given by the VDM matrix
             let x_values: Vec<FieldElement<F>> = (2..self.num_faults+3).into_iter().map(|x| FieldElement::<F>::from(x as u64)).collect();
@@ -160,34 +166,26 @@ impl<F: ProtocolField, A: Application<F>> Context<F, A>{
             }).await;
 
             // Use these reconstructed random masks to denoise the output. 
-            let masked_outputs = self.mult_state.output_layer.reconstructed_masked_outputs.clone();
-            if masked_outputs.is_none(){
-                log::error!("Masked outputs are not available for denoising");
-                return;
-            }
-            else{
-                let masked_outputs = masked_outputs.unwrap();
-                let unmasked_outputs: Vec<FieldElement<F>> = masked_outputs.into_iter().zip(rand_recon_values.into_iter()).map(|(output,mask)| output-mask).collect();
-                
-                // Applications reading numeric outputs — an arithmetic circuit,
-                // say — want the field elements themselves; anonymous broadcast
-                // wants the text they encode. Log both rather than making the
-                // engine's output stage application-specific.
-                log::info!("Reconstructed {} output wires: {:?}", unmasked_outputs.len(), unmasked_outputs);
-                // The text layout is the field's own business — `decode_ascii` is
-                // the exact inverse of the `encode_ascii` that `mpc::input` used
-                // on the way in, whichever field that is.
-                let outputs: Vec<String> = unmasked_outputs.iter().map(F::decode_ascii).collect();
-                println!("Broadcast output: {:?}", outputs);
-                let ser_msg = bincode::serialize(&outputs).unwrap();
-                self.terminate("output".to_string(), ser_msg).await;
+            let unmasked_outputs: Vec<FieldElement<F>> = masked_outputs.into_iter().zip(rand_recon_values.into_iter()).map(|(output,mask)| output-mask).collect();
+            
+            // Applications reading numeric outputs — an arithmetic circuit,
+            // say — want the field elements themselves; anonymous broadcast
+            // wants the text they encode. Log both rather than making the
+            // engine's output stage application-specific.
+            log::info!("Reconstructed {} output wires: {:?}", unmasked_outputs.len(), unmasked_outputs);
+            // The text layout is the field's own business — `decode_ascii` is
+            // the exact inverse of the `encode_ascii` that `mpc::input` used
+            // on the way in, whichever field that is.
+            let outputs: Vec<String> = unmasked_outputs.iter().map(F::decode_ascii).collect();
+            println!("Broadcast output: {:?}", outputs);
+            let ser_msg = bincode::serialize(&outputs).unwrap();
+            self.terminate("output".to_string(), ser_msg).await;
 
-                // The run is verified and agreed on: tell the application. Its
-                // error is logged rather than propagated — the protocol itself
-                // has already finished, so there is nothing to abort.
-                if let Err(err) = self.app.on_output(unmasked_outputs).await{
-                    log::error!("Application failed to act on the protocol output: {:#}", err);
-                }
+            // The run is verified and agreed on: tell the application. Its
+            // error is logged rather than propagated — the protocol itself
+            // has already finished, so there is nothing to abort.
+            if let Err(err) = self.app.on_output(unmasked_outputs).await{
+                log::error!("Application failed to act on the protocol output: {:#}", err);
             }
         }
     }

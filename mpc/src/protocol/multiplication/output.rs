@@ -1,7 +1,6 @@
 use planner::api::engine::Application;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap};
 
-use crypto::hash::do_hash;
 use fields::{LargeFieldSer, check_if_all_points_lie_on_degree_x_polynomial, ProtocolField, FieldSer};
 use types::Replica;
 
@@ -48,7 +47,7 @@ impl<F: ProtocolField, A: Application<F>> Context<F, A>{
         
         self.mult_state.output_layer.output_wire_shares.insert(sender, (evaluation_point, shares_lf));
 
-        if self.mult_state.output_layer.output_wire_shares.len() >= self.num_nodes - self.num_faults && self.mult_state.output_layer.reconstructed_masked_outputs.is_none(){
+        if self.mult_state.output_layer.output_wire_shares.len() >= self.num_nodes - self.num_faults && !self.mult_state.output_layer.is_masked_output_opened{
             // Reconstruct output
             let mut evaluation_points = Vec::with_capacity(self.num_nodes);
             let mut evaluations = Vec::new();
@@ -86,7 +85,7 @@ impl<F: ProtocolField, A: Application<F>> Context<F, A>{
                 log::info!("Masked output wires successfully reconstructed, shares are on a degree-t polynomial");
                 polys.iter().map(|poly|poly.evaluate(&FieldElement::<F>::zero())).collect::<Vec<FieldElement<F>>>()
             };
-            self.mult_state.output_layer.reconstructed_masked_outputs = Some(outputs_recon.clone());
+            self.mult_state.output_layer.is_masked_output_opened = true;
             // Broadcast using a CTRBC channel
             let mut broadcast_output = Vec::new();
             broadcast_output.push(1u8);
@@ -117,44 +116,61 @@ impl<F: ProtocolField, A: Application<F>> Context<F, A>{
 
     pub async fn handle_prot_end_ba_output(&mut self, acs_vec: Vec<u8>){
         let acs_vec: Vec<usize> = bincode::deserialize(&acs_vec).unwrap();
-        self.mult_state.output_layer.acs_output.extend(acs_vec.clone());
+        self.mult_state.output_layer.acs_output.extend(acs_vec);
         self.verify_masked_output_reconstruction_termination().await;
     }
 
+    /// Open the random masks once the parties agree on the masked output: a
+    /// value that `t + 1` parties of the ACS output broadcast. A party that
+    /// could not open the masked output itself takes the agreed value.
     pub async fn verify_masked_output_reconstruction_termination(&mut self){
-        if self.mult_state.output_layer.acs_output.is_empty(){
+        let output_layer = &mut self.mult_state.output_layer;
+        if output_layer.agreed_masked_output.is_some(){
             return;
         }
-        else{
-            let mut output_hash_set = HashSet::new();
-            let mut successful_parties = 0;
-            let mut aborted_parties = 0;
-            let acs_vec = self.mult_state.output_layer.acs_output.clone();
-            
-            for party in acs_vec{
-                if self.mult_state.output_layer.broadcasted_masked_outputs.contains_key(&party){
-                    let output = self.mult_state.output_layer.broadcasted_masked_outputs.get(&party).unwrap().clone();
-                    let output_hash = do_hash(&output);
-                    output_hash_set.insert(output_hash);
+        let Some(broadcast) = agreed_broadcast(&output_layer.broadcasted_masked_outputs, &output_layer.acs_output, self.num_faults + 1) else {
+            return;
+        };
+        // The first byte marks a reconstructed output.
+        let element_len = FieldElement::<F>::zero().ser_be().len();
+        let masked_output: Result<Vec<FieldElement<F>>, _> = broadcast[1..].chunks(element_len).map(F::from_bytes_be).collect();
+        let Ok(masked_output) = masked_output else {
+            log::error!("Malformed masked output in the agreed broadcast");
+            return;
+        };
+        output_layer.agreed_masked_output = Some(masked_output);
+        log::info!("MPC terminated successfully, t+1 parties have reconstructed the output");
+        log::info!("Reconstructing random mask using AVSS and public reconstruction");
+        self.reconstruct_random_masks().await;
+        self.verify_protocol_termination().await;
+    }
+}
 
-                    if output[0] == 1u8{
-                        successful_parties += 1;
-                    }
-                    else{
-                        aborted_parties += 1;
-                    }
-                }
-            }
+/// The broadcast that at least `quorum` of `parties` made, if there is one.
+/// With `quorum = t + 1`, one of them is honest, so the value is correct and
+/// all honest parties find the same one.
+fn agreed_broadcast<'a>(broadcasts: &'a HashMap<Replica, Vec<u8>>, parties: &BTreeSet<Replica>, quorum: usize) -> Option<&'a Vec<u8>> {
+    let mut counts: HashMap<&Vec<u8>, usize> = HashMap::new();
+    parties.iter().filter_map(|party| broadcasts.get(party)).find(|value| {
+        let count = counts.entry(*value).or_default();
+        *count += 1;
+        *count >= quorum
+    })
+}
 
-            if successful_parties >= self.num_faults +1{
-                log::info!("MPC terminated successfully, t+1 parties have reconstructed the output");
-                log::info!("Reconstructing random mask using AVSS and public reconstruction");
-                self.reconstruct_random_masks().await;
-            }
-            if aborted_parties >= self.num_faults +1{
-                log::error!("MPC terminated with Abort, t+1 parties have aborted the protocol");
-                return;
-            }
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_quorum_of_equal_broadcasts_of_agreed_parties_counts() {
+        let (right, wrong) = (vec![1u8, 7], vec![1u8, 8]);
+        let mut broadcasts: HashMap<Replica, Vec<u8>> = (0..2).map(|party| (party, wrong.clone())).collect();
+        broadcasts.extend((2..4).map(|party| (party, right.clone())));
+        broadcasts.insert(5, right.clone());
+        // t = 2: two corrupt and two honest broadcasts are no quorum, and the
+        // broadcast of party 5 does not count until party 5 is agreed on.
+        assert_eq!(agreed_broadcast(&broadcasts, &(0..5).collect(), 3), None);
+        assert_eq!(agreed_broadcast(&broadcasts, &(0..6).collect(), 3), Some(&right));
     }
 }

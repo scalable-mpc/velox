@@ -1,4 +1,4 @@
-use std::{collections::{HashMap, HashSet}};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crypto::hash::Hash;
 use types::Replica;
@@ -144,11 +144,16 @@ pub struct OutputLayerState<F: ProtocolField>{
     pub output_shares: Option<(FieldElement<F>, Vec<FieldElement<F>>)>,
 
     pub output_wire_shares: HashMap<usize, (FieldElement<F>,Vec<FieldElement<F>>)>,
-    pub reconstructed_masked_outputs: Option<Vec<FieldElement<F>>>,
+    /// Set once this party opened the masked output and broadcast it.
+    pub is_masked_output_opened: bool,
 
     // CTRBC outputs
     pub broadcasted_masked_outputs: HashMap<Replica,Vec<u8>>,
-    pub acs_output: Vec<Replica>,
+    /// The parties whose broadcasts the second ACS agreed on, each one time.
+    pub acs_output: BTreeSet<Replica>,
+    /// The masked output that `t + 1` parties of `acs_output` broadcast. The
+    /// random masks open only after it is known, and they unmask this value.
+    pub agreed_masked_output: Option<Vec<FieldElement<F>>>,
 
     pub random_mask_shares: HashMap<usize, (FieldElement<F>,Vec<FieldElement<F>>)>,
 }
@@ -159,10 +164,11 @@ impl<F: ProtocolField> OutputLayerState<F>{
             output_shares: None,
 
             output_wire_shares: HashMap::default(),
-            reconstructed_masked_outputs: None,
+            is_masked_output_opened: false,
 
             broadcasted_masked_outputs: HashMap::default(),
-            acs_output: Vec::new(),
+            acs_output: BTreeSet::new(),
+            agreed_masked_output: None,
 
             random_mask_shares: HashMap::default()
         }
