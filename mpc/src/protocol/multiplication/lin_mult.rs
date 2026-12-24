@@ -38,17 +38,11 @@ impl<F: ProtocolField, A: Application<F>> Context<F, A> {
             );
             return;
         }
-        // Share inputs for later verification. Only the first sharing of each
-        // gate is verified, so read it out by reference rather than cloning
-        // every inner-product operand.
+        // Record every term of every gate for verification: a wrong term in
+        // any position of an inner product must fail the tuple check.
         if self.is_verified_depth(depth) {
-            let first_a_shares: Vec<FieldElement<F>> = a_vec_shares.iter().map(|x| x[0].clone()).collect();
-            let first_b_shares: Vec<FieldElement<F>> = b_vec_shares.iter().map(|x| x[0].clone()).collect();
-            log::info!(
-                "Adding shares to verification state with a:{} b:{} at depth {}",
-                first_a_shares.len(), first_b_shares.len(), depth
-            );
-            self.verf_state.add_mult_inputs(depth, first_a_shares, first_b_shares);
+            log::info!("Adding {} gates to verification state at depth {}", a_vec_shares.len(), depth);
+            self.verf_state.add_inner_product_inputs(depth, &a_vec_shares, &b_vec_shares);
         }
 
         // One mask per gate, and t+1 zero sharings per chunk of 2t+1 gates —

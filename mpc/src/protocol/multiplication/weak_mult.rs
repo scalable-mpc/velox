@@ -26,7 +26,9 @@ impl<F: ProtocolField, A: Application<F>> Context<F, A>{
         self.multiply_with_preprocessing(a_shares, b_shares, depth, rand_sharings, zero_sharings).await;
     }
 
-    /// Multiplication scheduled by the application, at circuit depth `depth`.
+    /// Multiplication scheduled by the application, at circuit depth `depth`:
+    /// one inner product `x[k] · y[k]` for each gate `k`. A plain
+    /// multiplication gate is an inner product of length 1.
     ///
     /// The preprocessing comes from the slice reserved for that depth, not from
     /// the front of the pool: `ApplicationPreprocessing` fixes each depth's
@@ -36,7 +38,12 @@ impl<F: ProtocolField, A: Application<F>> Context<F, A>{
     /// timing, which forecloses running depths out of order or fast-forwarding
     /// past one whose reconstruction has already arrived — and two parties
     /// masking a gate differently do not reconstruct.
-    pub async fn multiply_application_batch(&mut self, x: Vec<FieldElement<F>>, y: Vec<FieldElement<F>>, depth: usize){
+    ///
+    /// Every gate of the batch must have the same length, and that length must
+    /// not be more than the depth declared: the verification records the
+    /// gates of a depth as consecutive runs of one length, and its
+    /// preprocessing is sized from the declared lengths.
+    pub async fn multiply_application_batch(&mut self, x: Vec<Vec<FieldElement<F>>>, y: Vec<Vec<FieldElement<F>>>, depth: usize){
         if x.is_empty(){
             log::warn!("Application scheduled an empty multiplication batch at depth {}; nothing to do", depth);
             return;
@@ -44,6 +51,18 @@ impl<F: ProtocolField, A: Application<F>> Context<F, A>{
         if x.len() != y.len(){
             log::error!("Application scheduled a multiplication batch at depth {} with {} left and {} right operands",
                 depth, x.len(), y.len());
+            return;
+        }
+        let gate_len = x[0].len();
+        if x.iter().zip(y.iter()).any(|(a, b)| a.len() != gate_len || b.len() != gate_len){
+            log::error!("Application scheduled a multiplication batch at depth {} whose operand vectors do not all have length {}",
+                depth, gate_len);
+            return;
+        }
+        let declared_len = self.preprocessing_counts.gate_len_at_depth(depth);
+        if gate_len > declared_len{
+            log::error!("Application scheduled inner products of length {} at depth {}, which declared at most {}",
+                gate_len, depth, declared_len);
             return;
         }
 
@@ -55,14 +74,9 @@ impl<F: ProtocolField, A: Application<F>> Context<F, A>{
             }
         };
 
-        // One sharing per gate: Velox sharings are unpacked, so each gate is a
-        // one-element vector in the multiplication protocol's batched form.
-        let a_shares: Vec<Vec<FieldElement<F>>> = x.into_iter().map(|x| vec![x]).collect();
-        let b_shares: Vec<Vec<FieldElement<F>>> = y.into_iter().map(|y| vec![y]).collect();
-
         Box::pin(self.multiply_with_preprocessing(
-            a_shares,
-            b_shares,
+            x,
+            y,
             depth + APPLICATION_DEPTH_OFFSET,
             rand_sharings,
             zero_sharings,

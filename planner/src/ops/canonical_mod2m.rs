@@ -226,7 +226,7 @@ mod tests {
             let results = match operands {
                 EngineOperands::Multiply { x, y } => x.iter().zip(&y).map(|(a, b)| a * b).collect(),
                 EngineOperands::Reveal(v) => v,
-                EngineOperands::MaskedMultiply { .. } => unreachable!(),
+                EngineOperands::MaskedMultiply { .. } | EngineOperands::DotProduct { .. } => unreachable!(),
             };
             op.on_step_complete(step, results).unwrap();
         }

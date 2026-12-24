@@ -149,7 +149,7 @@ velox/
 │
 ├── apps/                     # Applications, each a PlannerApplication with its own binary (lib.rs + main.rs)
 │   ├── anonymous_broadcast/  # Anonymous broadcast: a butterfly mixing network shuffles k secret messages (the paper's application)
-│   └── reveal_probe/         # End-to-end check of Mul and Reveal on the real engine, over any field
+│   └── reveal_probe/         # End-to-end check of DotProduct and Reveal on the real engine, over any field
 │
 ├── velox/                    # The engine as one dependency for applications: re-exports, CLI arguments, node launch, syncer
 ├── config/                   # The config binary, which generates per-node configuration files
@@ -174,9 +174,11 @@ field; a field with uniform masks (a Mersenne prime, or a prime
 |---|---|---|---|
 | `Add { x, y }` | `x + y`, elementwise | 0 | any |
 | `Mul { x, y }` | `x · y`, elementwise | 1 | any |
+| `DotProduct { x, y }` | `Σ_j x[k][j] · y[k][j]`, one inner product for each pair `k` of vectors; the cost of one gate for each pair | 1 | any |
 | `Reveal { x }` | opens `x` to every party | 1 | any |
 | `MaskReveal { x }` | opens `x + r` for a random `r`, and gives the edaBit of `r` | 1 | uniform masks |
 | `Compare { a, b }`, `ComparePub { a, c }` | `[a < b]` (a sharing of 0 or 1), `b` shared or `c` public | 2 + carry-tree levels (8 at `p_bits = 61`) | Mersenne |
+| `CompareShort { a, b, k }` | `[a < b]` for `0 ≤ a, b < 2^k`, `k ≤ p_bits − 42` | `1 + ⌈log₂ k⌉` (5 at `k = 16`) | Mersenne |
 | `Max { a, b }`, `MaxPub { a, c }` | `max(a, b)`; `ReLU(x)` is `MaxPub(x, 0)` | 3 + tree levels (9 at `p_bits = 61`) | Mersenne |
 | `Min { a, b }`, `MinPub { a, c }` | `min(a, b)` | 3 + tree levels (9 at `p_bits = 61`) | Mersenne |
 | `Truncate { x, d }` | `Trunc_d(x)`: drops the low `d` bits and keeps the sign; error `{0, ±1, ±2}` (Liu et al.) | 1 | Mersenne |
@@ -204,7 +206,7 @@ Each has its own binary under `apps/` and runs through `scripts/test.sh`
 | application | what it computes | Planner operations | fields |
 |---|---|---|---|
 | `anonymous_broadcast` | anonymous broadcast: each party gives secret messages, a butterfly mixing network shuffles all `k` messages, and every party learns the messages but not who sent them | `Mul` | any (`m61` default) |
-| `reveal_probe` | an end-to-end check of the engine: multiplies, reveals masked values and checks them | `Mul`, `Reveal` | any |
+| `reveal_probe` | an end-to-end check of the engine: computes inner products, reveals masked values and checks them | `DotProduct`, `Reveal` | any |
 
 ### Applications in other repositories
 

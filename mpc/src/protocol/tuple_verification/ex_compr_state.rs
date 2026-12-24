@@ -31,6 +31,9 @@ pub struct ExComprState<F: ProtocolField>{
 
     // Tuple represents ordered evaluation indices as well as the shares
     pub coin_toss_shares: (Vec<FieldElement<F>>, Vec<StatisticalElement<F>>),
+    /// Set once `2t + 1` coin shares arrived and the coin was opened or its
+    /// degree check failed. Later shares are dropped.
+    pub is_coin_opened: bool,
     pub coin_output: Option<StatisticalElement<F>>,
 
     pub ex_compr_terminated: bool,
@@ -46,9 +49,9 @@ impl<F: ProtocolField> ExComprState<F>{
     /// remaining tuple again, and re-entry is short-circuited by
     /// `ex_compr_terminated`.
     ///
-    /// The entry itself is deliberately kept, along with `coin_output` and the
-    /// coin-toss shares: coin messages for this depth keep arriving from slower
-    /// parties and are deduped against `coin_output`.
+    /// The entry itself is deliberately kept, along with `is_coin_opened` and
+    /// `coin_output`: coin messages for this depth keep arriving from slower
+    /// parties and are dropped because of `is_coin_opened`.
     pub fn clear_level_payload(&mut self){
         self.x_sharings = Vec::new();
         self.y_sharings = Vec::new();
@@ -79,6 +82,7 @@ impl<F: ProtocolField> ExComprState<F>{
             extended_mult_sharings: Vec::new(),
 
             coin_toss_shares: (Vec::new(), Vec::new()), // Initialize with empty vectors for coin toss shares
+            is_coin_opened: false,
             coin_output: None,  // Initialize with a zero value, will be set later
 
             ex_compr_terminated: false,

@@ -5,11 +5,11 @@ the engine gained — is in [`docs/comparison.md`](../docs/comparison.md); this
 file is the API.
 
 The Planner is the layer between an application and the Velox MPC engine. The
-engine (`mpc`) speaks three batch types — *multiply*, *reveal*, *masked
-multiply* — one batch per circuit depth. The Planner turns those into richer
+engine (`mpc`) speaks four batch types — *multiply*, *inner product*,
+*reveal*, *masked multiply* — one batch per circuit depth. The Planner turns those into richer
 vector operations an application can ask for in a single call: comparison,
 min/max, ReLU, truncation and fixed-point multiplication, on top of plain
-multiplication, addition and reveals. It also owns the preprocessing those
+multiplication, inner products, addition and reveals. It also owns the preprocessing those
 operations consume (edaBits) and lays it out so that every party draws the
 same material for the same operation.
 
@@ -30,7 +30,7 @@ nothing here touches the network. The engine hosts the Planner as one of its
 The Planner is generic over every protocol field. Each op type has a
 `FieldClass`:
 
-- `Any` — `Mul`, `Add`, `Reveal` run over every field.
+- `Any` — `Mul`, `DotProduct`, `Add`, `Reveal` run over every field.
 - `UniformMasks` — `MaskReveal`, `LessThanPub`, `CanonicalMod2m` and
   `CanonicalMod` need uniform masks in `[0, p)` with their bits: a Mersenne
   prime, or a prime `p = 2^p_bits_0 − 2^p_bits_1 + 1` such as the ML-DSA
@@ -38,7 +38,7 @@ The Planner is generic over every protocol field. Each op type has a
   Planner runs the uniform-mask prefix (`ops::uniform_mask`) before op-depth
   1: it tests candidate edaBits with 6 multiplications each and keeps those
   below `p`.
-- `Mersenne` — the comparison family, `Truncate`, `FixedMul` and `Mod2m`
+- `Mersenne` — the comparison family, `CompareShort`, `Truncate`, `FixedMul` and `Mod2m`
   need `p = 2^p_bits − 1` (p_bits = 61, 31 or 127), because they depend on
   `bits(p − b) = ¬bits(b)` and `msb(v) = lsb(2v)`.
 
@@ -199,7 +199,7 @@ over another field makes `Planner::new` fail with a message naming the op;
 
 | Variant | Produced by | Meaning |
 |---|---|---|
-| `Shares(Vec)` | `Mul`, `Add`, `Compare*`, `Max*`, `Min*`, `Truncate`, `FixedMul`, `Mod2m`, `LessThanPub`, `CanonicalMod2m`, `CanonicalMod` | degree-`t` sharings, elementwise in operand order |
+| `Shares(Vec)` | `Mul`, `DotProduct`, `Add`, `Compare*` (with `CompareShort`), `Max*`, `Min*`, `Truncate`, `FixedMul`, `Mod2m`, `LessThanPub`, `CanonicalMod2m`, `CanonicalMod` | degree-`t` sharings, elementwise in operand order |
 | `Public(Vec)` | `Reveal` | field elements every party holds identically |
 | `Masked { public, mask }` | `MaskReveal` | the public `x_i + r_i` and, alongside, the `EdaBit` of each `r_i` (its sharing and its bit sharings) |
 
@@ -236,11 +236,13 @@ brackets where they differ. "Rounds" is engine depths, i.e. network round trips.
 | `Op` | Result | Rounds | Engine steps | Mults / element | edaBits / element | Domain |
 |---|---|---|---|---|---|---|
 | `Mul { x, y }` | `Shares(x·y)` | 1 | multiply | 1 | 0 | — |
+| `DotProduct { x, y }` | `Shares(Σ_j x[k][j]·y[k][j])`, one for each pair `k` | 1 | inner product, short pairs padded with zeros | 1 | 0 | `x[k]`, `y[k]` of one length |
 | `Add { x, y }` | `Shares(x+y)` | 0 | none (local) | 0 | 0 | — |
 | `Reveal { x }` | `Public(x)` | 1 | reveal | 0 | 0 | `x` fresh-blinded |
 | `MaskReveal { x }` | `Masked{x+r, eda(r)}` | 1 | reveal | 0 | 1 | — |
 | `Truncate { x, d }` | `Shares(Trunc_d(x) ± 2)` | 1 | reveal of `x + 2^{p_bits−2} + r` | 0 | 1 | `|x| < 2^{p_bits−2}` |
 | `FixedMul { x, y, d }` | `Shares(Trunc_d(x·y) ± 2)` | 1 | masked multiply, mask `r + 2^{p_bits−2}` | 1 (masked) | 1 | `|x·y| < 2^{p_bits−2}` |
+| `CompareShort { a, b, k }` | `Shares([a < b])`, exact | `1 + ⌈log₂ k⌉` (5 at k = 16) | `Mod2m { m: k }` on `v = 2^k + a − b`, then locally `1 − (v − v mod 2^k) · 2^{−k}` | 19 at k = 16 | 1 | `0 ≤ a, b < 2^k`, `1 ≤ k ≤ p_bits − 42` (19 at p_bits = 61); statistical, `2^{−40}` |
 | `Mod2m { x, m }` | `Shares(x mod 2^m)`, exact | `1 + ⌈log₂ m⌉` (7 at m = 63) | reveal of `x + r` (edaBit without its top bit), `⌈log₂ m⌉` tree levels on the low `m` bits | 88 at m = 63 | 1 | `0 ≤ x < 2^{p_bits−41}`, `1 ≤ m ≤ p_bits − 41`; statistical, `2^{−40}` |
 | `LessThanPub { x, c }` | `Shares([x < c])`, exact | `1 + ⌈log₂ mask_bits⌉`: 6 at mask_bits = 23, 7 [6] | reveal of `x + r`, then two carry trees side by side over the bits of `r` (`[a < r]`, `[b < r]` with `b = a − c`) | 58 at mask_bits = 23, 170 [82] | 1 | `x`, `c` any values in `[0, p)`; a field with uniform masks (ML-DSA or Mersenne) |
 | `CanonicalMod2m { x, m }` | `Shares(x mod 2^m)`, exact | `2 + ⌈log₂ mask_bits⌉`: 7 at mask_bits = 23 | reveal of `x + r`; the wrap tree `[a < r]` (mask_bits bits) and two `m`-bit trees side by side; 1 multiply to select | 36 at mask_bits = 23, m = 4 | 1 | `x` any value in `[0, p)`, `1 ≤ m < mask_bits`; a field with uniform masks |
@@ -345,9 +347,11 @@ bits dropped.
 | Variant | Fields |
 |---|---|
 | `Mul` | `x, y` |
+| `DotProduct` | `x, y: Vec<Vec<FieldElement<F>>>` |
 | `Add` | `x, y` |
 | `Compare` | `a, b` |
 | `ComparePub` | `a, c` |
+| `CompareShort` | `a, b, k` |
 | `Max` / `Min` | `a, b` |
 | `MaxPub` / `MinPub` | `a, c` |
 | `Reveal` | `x` |
@@ -366,8 +370,10 @@ compared to); `validate(p_bits: Option<usize>, has_masks: bool) -> Result<()>`
 `F::MERSENNE_BITS`, `has_masks` says whether the field has uniform masks;
 `d ∈ 1..=p_bits−3`). `Debug` prints `Type(n elements[, d=…])`.
 
-**`enum OpType`** — `Mul, Add, Compare, ComparePub, Max, Min, MaxPub, MinPub, Reveal, MaskReveal, Truncate, FixedMul, Mod2m { m }, LessThanPub, CanonicalMod2m { m }, CanonicalMod { d }`.
-`Copy + Eq + Hash`. `field_class()` is `Any` for `Mul`, `Add`, `Reveal`,
+**`enum OpType`** — `Mul, DotProduct { len }, Add, Compare, ComparePub, CompareShort { k }, Max, Min, MaxPub, MinPub, Reveal, MaskReveal, Truncate, FixedMul, Mod2m { m }, LessThanPub, CanonicalMod2m { m }, CanonicalMod { d }`.
+`len` of `DotProduct` is its longest vector, which sizes the verification of
+the engine depth.
+`Copy + Eq + Hash`. `field_class()` is `Any` for `Mul`, `DotProduct`, `Add`, `Reveal`,
 `UniformMasks` for `MaskReveal`, `LessThanPub`, `CanonicalMod2m` and
 `CanonicalMod`, and `Mersenne` for the rest;
 `check_field(p_bits, has_masks)` refuses a type the field cannot run;
@@ -377,7 +383,7 @@ compared to); `validate(p_bits: Option<usize>, has_masks: bool) -> Result<()>`
 operands; what an application declares for each op-depth before the operands
 exist. `new(op_type, elements)`; `edabits()` = `elements ×
 edabits_per_element`; `covers(&run)` is true when `run` has the same type and
-at most this width.
+at most this width (for `DotProduct`, a `len` of at most the declared `len`).
 
 **`struct PlannerCounts { ops: Vec<OpParams>, rand_bits: usize, sharings: usize, output: usize }`** —
 the declaration. `new(ops, output)` (no app-level random wires);
@@ -413,18 +419,20 @@ One batch per depth number, of one kind.
 |---|---|---|
 | `Waiting` | — | — |
 | `Multiply { depth, x, y }` | one mask per gate + zero sharings per chunk (`gates_per_depth`) | `on_depth_complete` |
+| `DotProduct { depth, x, y }` | as `Multiply`, one gate for each pair (`gates_per_depth`); each term verified (`dot_product_len_per_depth`) | `on_depth_complete` |
 | `Reveal { depth, values }` | none (declares 0 gates); `([v], v)` recorded for verification | `on_reveal_complete` |
 | `MaskedMultiply { depth, x, y, mask }` | zero sharings only, no mask (`masked_gates_per_depth`); tuple `(x, y, c − [mask])` verified | `on_reveal_complete` |
 | `Done(outputs)` | — | `on_output`, after verification |
 
-Constructors `multiply(depth, x, y)`, `reveal(depth, values)`,
+Constructors `multiply(depth, x, y)`, `dot_product(depth, x, y)`, `reveal(depth, values)`,
 `masked_multiply(depth, x, y, mask)` validate depth ≥ 1 and matching lengths;
 `is_waiting()`.
 
-**`struct PreprocessingCounts { gates_per_depth: Vec<usize>, masked_gates_per_depth: Vec<usize>, output: usize }`** —
+**`struct PreprocessingCounts { gates_per_depth: Vec<usize>, masked_gates_per_depth: Vec<usize>, dot_product_len_per_depth: Vec<usize>, output: usize }`** —
 the engine's per-depth profile, from which it reserves each depth a fixed
 slice of the preprocessing pool. `new(gates_per_depth, output)`;
-`with_masked_gates(v)`; `mult_gates()` (plain + masked: every one is a
+`with_masked_gates(v)`; `with_dot_products(lens)` (0 = scalar gates);
+`gate_len_at_depth(d)`; `verified_terms()`; `mult_gates()` (plain + masked: every one is a
 verified tuple); `plain_gates()`; `depth()`; `gates_at_depth(d)` /
 `masked_gates_at_depth(d)` (`None` past the declared depths).
 
@@ -503,13 +511,13 @@ plus `p_bits`, the mask width, `output`, and the application's own
 | `engine_depths()` | total engine depths, the prefix's included |
 | `edabits_per_depth() -> Vec<usize>` / `edabits_total()` | edaBit layout |
 | `planner_bits()` | engine random bits the Planner keeps: mask width × edaBits made (`edabits_total`, or the prefix's candidates) |
-| `preprocessing_counts() -> PreprocessingCounts` | the engine profile: plain gates at multiply rounds, masked at masked-multiply rounds, 0 at reveals |
+| `preprocessing_counts() -> PreprocessingCounts` | the engine profile: plain gates at multiply and inner-product rounds, masked at masked-multiply rounds, 0 at reveals; the inner-product length at each depth |
 | `random_wires() -> RandomWires` | `planner_bits + app bits`, app sharings |
 
 ### 4.5 `ops` — the operations
 
-**`enum EngineOperationType`** — `Reveal`, `Multiply`, `MaskedMultiply`: the
-three things the engine can run.
+**`enum EngineOperationType`** — `Reveal`, `Multiply`, `MaskedMultiply`,
+`DotProduct`: the four things the engine can run.
 
 **`struct OpStep { engine_op: EngineOperationType, num_engine_operands: usize }`** —
 one step of an op, engine-agnostic: which batch, and how many gates (or values
@@ -519,7 +527,8 @@ opened) *per element*. `const fn new`.
 type; what the plan and the op share. `mask_bits` is `Plan::mask_bits()`.
 
 **`enum EngineOperands<F>`** — what an op puts into one step:
-`Reveal(Vec)`, `Multiply { x, y }`, `MaskedMultiply { x, y, mask }`.
+`Reveal(Vec)`, `Multiply { x, y }`, `MaskedMultiply { x, y, mask }`,
+`DotProduct { x, y }` (vectors of one length).
 `batch_type()`, `len()` (results the step returns), `is_empty()`,
 `multiply(pairs)` builds a multiply batch from `(x, y)` pairs.
 
@@ -543,11 +552,13 @@ steps, preprocessing) → `steps()` → the struct → `impl Operation`.
 | File | Struct | Fields | Steps |
 |---|---|---|---|
 | `mul.rs` | `Mul` | `x, y, out` | 0: multiply |
+| `dot_product.rs` | `DotProduct` | `x, y` (padded at construction), `out` | 0: inner product |
 | `add.rs` | `Add` | `out` (summed at construction) | none |
 | `reveal.rs` | `Reveal` | `x, out` | 0: reveal |
 | `mask_reveal.rs` | `MaskReveal` | `x, eda, out` | 0: reveal `x + r` |
 | `truncate.rs` | `Truncate` | `x, d, eda, out` | 0: reveal `x + 2^{p_bits−2} + r`; `unmask` on completion |
 | `fixed_mul.rs` | `FixedMul` | `x, y, d, eda, out` | 0: masked multiply with mask `r + 2^{p_bits−2}`; `unmask` on completion |
+| `compare_short.rs` | `CompareShort` | `v, k, mod2m` | the steps of its `Mod2m { m: k }` on `v = 2^k + a − b`; then `1 − (v − v mod 2^k)·2^{−k}` |
 | `mod2m.rs` | `Mod2m` | `tree, x, m, eda, c_low, slots, out` | 0: reveal `x + r`; 1..L: tree levels on `c mod 2^m` and `¬[r_i]`; then `c' − [r_lo] + 2^m·[u]` |
 | `less_than_pub.rs` | `LessThanPub` | `tree, x, c, eda, a_below_c, slots, out` | 0: reveal `x + r`; 1..L: the levels of the `[a < r]` and `[b < r]` trees, side by side; then `[a < c] + carry_a − carry_b` |
 | `canonical_mod2m.rs` | `CanonicalMod2m` | `wrap_tree, low_tree, x, m, eda, slots, a_low, w, m0, m1, out` | 0: reveal `x + r`; 1..L: the wrap tree and the two low trees, side by side; L+1: multiply `[w]·([m₁] − [m₀])`; then `[m₀] +` the product |
@@ -653,16 +664,17 @@ The plan and the preprocessing budget follow automatically from `steps()`.
 cargo test -p planner
 ```
 
-End-to-end on the real engine: `apps/reveal_probe` exercises `Mul` and
-`Reveal` over any field. bristol_circuit ([scalable-mpc/bristol-circuits](https://github.com/scalable-mpc/bristol-circuits)), over
+End-to-end on the real engine: `apps/reveal_probe` exercises `DotProduct`
+and `Reveal` over any field. bristol_circuit ([scalable-mpc/bristol-circuits](https://github.com/scalable-mpc/bristol-circuits)), over
 `m61base` or `m31base`, runs a `.arith` circuit on the Planner
 (`testdata/circuits/comparison.arith` there uses every op).
 
 ## 7. Status
 
-Every engine primitive the Planner uses — `Multiply`, `Reveal`,
-`MaskedMultiply` — runs on the network, and the verification phase checks
-multiplication tuples (plain and masked) and revealed values.
+Every engine primitive the Planner uses — `Multiply`, `DotProduct`,
+`Reveal`, `MaskedMultiply` — runs on the network, and the verification phase
+checks multiplication tuples (plain, inner-product and masked) and revealed
+values.
 bristol_circuit ([scalable-mpc/bristol-circuits](https://github.com/scalable-mpc/bristol-circuits)) is the Planner-hosted application: a `.arith` circuit
 with `LT`/`DRELU`/`RELU`/`MAX`/`MIN`/`TRUNC`/`FMUL` gates, one op-depth per
 group of gates of one type (`circuit::OpGroup`, in that repository).

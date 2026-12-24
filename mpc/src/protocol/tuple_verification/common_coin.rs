@@ -1,9 +1,9 @@
 use planner::api::engine::Application;
-use fields::{LargeFieldSer, lagrange_coefficients_at_zero, ProtocolField};
+use fields::{LargeFieldSer, ProtocolField};
 
 use crate::{Context, msg::ProtMsg, protocol::tuple_verification::ex_compr_state::ExComprState};
 
-use super::{StatisticalElement, deser_statistical, pop_statistical_sharing, ser_statistical};
+use super::{deser_statistical, open_statistical_sharings, pop_statistical_sharing, ser_statistical};
 
 impl<F: ProtocolField, A: Application<F>> Context<F, A>{
     /// Open a uniformly random coin in the statistical extension `K`: one
@@ -24,47 +24,42 @@ impl<F: ProtocolField, A: Application<F>> Context<F, A>{
         }
     }
 
+    /// Collect the coin shares of `depth` and open the coin from the first
+    /// `2t + 1`, one for each sender, with a degree-`t` check. At least
+    /// `t + 1` of these shares are honest and fix the polynomial, so a wrong
+    /// share cannot change the coin: it fails the check, and the protocol
+    /// stops. Without the check, `t` corrupt parties that see an honest share
+    /// first could set the coin to a value that they chose in advance.
     pub async fn handle_common_coin_msg(&mut self, lf_share: LargeFieldSer, sender: usize, depth: usize){
-        if !self.verf_state.ex_compr_state.contains_key(&depth){
-            self.verf_state.ex_compr_state.insert(depth, ExComprState::<F>::new(depth));
-        }
         let Some(share) = deser_statistical::<F>(&lf_share) else {
             log::warn!("Undecodable coin share from sender {} at depth {}", sender, depth);
             return;
         };
-        let ex_compr_state = self.verf_state.ex_compr_state.get_mut(&depth).unwrap();
-        
         let evaluation_point = Self::get_share_evaluation_point(sender, self.use_fft, self.roots_of_unity.clone());
+        let ex_compr_state = self.verf_state.ex_compr_state.entry(depth).or_insert_with(|| ExComprState::new(depth));
+        if ex_compr_state.is_coin_opened || ex_compr_state.coin_toss_shares.0.contains(&evaluation_point){
+            return;
+        }
         ex_compr_state.coin_toss_shares.0.push(evaluation_point);
         ex_compr_state.coin_toss_shares.1.push(share);
-        
-        log::info!("Received coin toss from sender {} at depth {}", 
-            sender, depth);
-        
-        if ex_compr_state.coin_toss_shares.0.len() >= self.num_faults + 1 && ex_compr_state.coin_output.is_none(){
-            // Reconstruct the coin via the GEMM dispatcher (single-poly, but kept
-            // on the GEMM pipeline so it dispatches consistently with the rest of
-            // the protocol; the 50k bailout keeps tiny inputs on CPU).
-            let xs = ex_compr_state.coin_toss_shares.0[0..self.num_faults + 1].to_vec();
-            let ys = ex_compr_state.coin_toss_shares.1[0..self.num_faults + 1].to_vec();
-            // Only the value at zero is used: the Lagrange weights, which lie
-            // in `F`, give the coin directly, with no inverse and no GEMM to
-            // build around one number.
-            let coin_value: StatisticalElement<F> = lagrange_coefficients_at_zero(&xs)
-                .iter()
-                .zip(ys.iter())
-                .map(|(weight, share)| F::from_statistical_coeffs(std::slice::from_ref(weight)) * share)
-                .sum();
-            ex_compr_state.coin_output = Some(coin_value.clone());
-            if depth == self.delinearization_depth{
-                log::info!("Reconstructed common coin at delinearization depth {}: {:?}", depth, ex_compr_state.coin_output);
-                self.verify_coin_toss_deserialization().await;
-            }
-            else{
-                // Trigger subsequent phase here. 
-                log::info!("Reconstructed common coin at depth {}: {:?}", depth, ex_compr_state.coin_output);
-                self.verify_level_termination(depth).await;
-            }
+        log::info!("Received coin toss from sender {} at depth {}", sender, depth);
+
+        if ex_compr_state.coin_toss_shares.0.len() < 2 * self.num_faults + 1{
+            return;
+        }
+        ex_compr_state.is_coin_opened = true;
+        let (points, shares) = std::mem::take(&mut ex_compr_state.coin_toss_shares);
+        let Some(mut opened) = open_statistical_sharings::<F>(points, &[shares], self.num_faults) else {
+            log::error!("Common coin at depth {}: the shares do not lie on a degree-t polynomial; abandoning the protocol", depth);
+            return;
+        };
+        ex_compr_state.coin_output = opened.pop();
+        log::info!("Reconstructed common coin at depth {}: {:?}", depth, ex_compr_state.coin_output);
+        if depth == self.delinearization_depth{
+            self.verify_coin_toss_deserialization().await;
+        }
+        else{
+            self.verify_level_termination(depth).await;
         }
     }
 }

@@ -120,6 +120,7 @@ impl<F: ProtocolField> PlannerApplication<F> for Script<F> {
 #[derive(Debug, PartialEq, Eq, Clone)]
 enum Batch {
     Multiply(usize, usize),
+    DotProduct(usize, usize),
     Reveal(usize, usize),
     Masked(usize, usize),
 }
@@ -141,6 +142,11 @@ async fn run<F: ProtocolField, A: Application<F>>(app: &mut A, seed: u64) -> Vec
             DepthInput::Multiply { depth, x, y } => {
                 batches.push(Batch::Multiply(depth, x.len()));
                 let products = x.iter().zip(y.iter()).map(|(a, b)| a * b).collect();
+                app.on_depth_complete(depth, products).await.unwrap()
+            }
+            DepthInput::DotProduct { depth, x, y } => {
+                batches.push(Batch::DotProduct(depth, x.len()));
+                let products = x.iter().zip(y.iter()).map(|(a, b)| a.iter().zip(b.iter()).map(|(u, v)| u * v).sum()).collect();
                 app.on_depth_complete(depth, products).await.unwrap()
             }
             DepthInput::Reveal { depth, values } => {
@@ -314,6 +320,38 @@ fn reveal_mask_reveal_mul_and_add() {
     }
     assert_eq!(signed_all(&results[2]), xs.iter().zip(ys.iter()).map(|(x, y)| x * y).collect::<Vec<_>>());
     assert_eq!(signed_all(&results[3]), xs.iter().zip(ys.iter()).map(|(x, y)| x + y).collect::<Vec<_>>());
+}
+
+/// `DotProduct` with pairs of different lengths, under a declaration with a
+/// longer length: the Planner pads the short vectors with zeros, sends one
+/// inner-product batch, and declares the length at that engine depth only.
+/// The op needs no Mersenne field, so it also runs over the engine's
+/// default field.
+#[test]
+fn dot_product_pads_short_pairs() {
+    fn go<F: ProtocolField>(e: impl Fn(u64) -> E<F> + Send + Copy + 'static) {
+        let es = move |v: &[u64]| v.iter().map(|x| e(*x)).collect::<Vec<_>>();
+        let counts = PlannerCounts::new(vec![OpParams::new(OpType::Mul, 1), OpParams::new(OpType::DotProduct { len: 6 }, 3)], 0);
+        let script = Script::<F>::new(counts)
+            .then(move |_| OpDepthInput::Op { depth: 1, op: Op::Mul { x: es(&[2]), y: es(&[3]) } })
+            .then(move |_| OpDepthInput::Op {
+                depth: 2,
+                op: Op::DotProduct {
+                    x: vec![es(&[1, 2, 3, 4]), es(&[5]), Vec::new()],
+                    y: vec![es(&[10, 20, 30, 40]), es(&[7]), Vec::new()],
+                },
+            });
+        let mut planner = Planner::new(script).unwrap();
+        let pc = planner.preprocessing_count();
+        assert_eq!((pc.gates_per_depth.clone(), pc.dot_product_len_per_depth.clone()), (vec![1, 3], vec![0, 6]));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let batches = rt.block_on(run(&mut planner, 5));
+        assert_eq!(batches, vec![Batch::Multiply(1, 1), Batch::DotProduct(2, 3)]);
+        let OpResult::Shares(sums) = &planner.app().results[1] else { panic!("DotProduct returns shares") };
+        assert_eq!(sums, &vec![e(300), e(35), e(0)]);
+    }
+    go::<Mersenne61Field>(|v| E::<Mersenne61Field>::from(v));
+    go::<fields::DefaultField>(|v| E::<fields::DefaultField>::from(v));
 }
 
 /// Over a non-Mersenne field — here the degree-4 extension of Mersenne-61,
@@ -684,4 +722,69 @@ fn mod2m_randomised_at_127_bits() {
     let mut xs: Vec<u128> = (0..200).map(|_| (((rng.next() as u128) << 64) | rng.next() as u128) % limit).collect();
     xs.extend([0, 1, (1 << 63) - 1, 1 << 63, (1 << 64) - 1, limit - 1]);
     mod2m::<Mersenne127Field>(vec![(63, xs.clone()), (1, xs.clone()), (86, xs)], 0x1618);
+}
+
+/// Runs one `CompareShort` op-depth per `(k, pairs)` case and checks every
+/// result against `[a < b]`, and every engine batch against the plan: a
+/// reveal, then the carry tree's levels over `k` bits.
+fn compare_short<F: ProtocolField + MersennePrimeField>(cases: Vec<(usize, Vec<(u128, u128)>)>, seed: u64) {
+    let ops = cases.iter().map(|(k, pairs)| OpParams::new(OpType::CompareShort { k: *k }, pairs.len())).collect();
+    let mut script = Script::<F>::new(PlannerCounts::new(ops, 0));
+    for (i, (k, pairs)) in cases.iter().cloned().enumerate() {
+        script = script.then(move |_| OpDepthInput::Op {
+            depth: i + 1,
+            op: Op::CompareShort {
+                a: pairs.iter().map(|(a, _)| from_u128::<F>(*a)).collect(),
+                b: pairs.iter().map(|(_, b)| from_u128::<F>(*b)).collect(),
+                k,
+            },
+        });
+    }
+    let mut planner = Planner::new(script).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let batches = rt.block_on(run(&mut planner, seed));
+
+    let mut want_batches = Vec::new();
+    for (k, pairs) in &cases {
+        want_batches.push(Batch::Reveal(want_batches.len() + 1, pairs.len()));
+        for width in CarryTree::new(*k).level_widths() {
+            want_batches.push(Batch::Multiply(want_batches.len() + 1, width * pairs.len()));
+        }
+    }
+    assert_eq!(batches, want_batches);
+
+    for ((k, pairs), result) in cases.iter().zip(&planner.app().results) {
+        let OpResult::Shares(got) = result else { panic!("CompareShort returns shares") };
+        for ((a, b), e) in pairs.iter().zip(got) {
+            assert_eq!(F::to_canonical_u128(e), u128::from(a < b), "[{a} < {b}] at k = {k}, p_bits = {}", F::BITS);
+        }
+    }
+}
+
+/// Every pair at k = 1..=4, and the bounds at k = 16 (the inference) and
+/// k = 19 (the largest k over M61).
+#[test]
+fn compare_short_exhaustive_and_at_the_bounds() {
+    let mut cases: Vec<(usize, Vec<(u128, u128)>)> =
+        (1..=4).map(|k| (k, (0..1u128 << k).flat_map(|a| (0..1u128 << k).map(move |b| (a, b))).collect())).collect();
+    for k in [16usize, 19] {
+        let top = (1u128 << k) - 1;
+        cases.push((k, vec![(0, 0), (0, 1), (1, 0), (0, top), (top, 0), (top, top), (top - 1, top), (top, top - 1), (12345, 12345)]));
+    }
+    compare_short::<Mersenne61Field>(cases, 0x5151);
+}
+
+/// Random pairs at k = 16 and 19 over M61, and at k = 85 (the largest)
+/// over M127.
+#[test]
+fn compare_short_randomised() {
+    let mut rng = Rng(0x7a7a);
+    let mut pairs = |k: usize, n: usize| -> Vec<(u128, u128)> {
+        let mut draw = || (((rng.next() as u128) << 64) | rng.next() as u128) % (1u128 << k);
+        (0..n).map(|_| (draw(), draw())).collect()
+    };
+    let m61 = vec![(16, pairs(16, 500)), (19, pairs(19, 500))];
+    let m127 = vec![(85, pairs(85, 300))];
+    compare_short::<Mersenne61Field>(m61, 0x1234);
+    compare_short::<Mersenne127Field>(m127, 0x4321);
 }

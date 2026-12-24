@@ -15,7 +15,10 @@ use async_trait::async_trait;
 use fields::ProtocolField;
 use lambdaworks_math::field::element::FieldElement;
 
-use crate::{ops::mod2m, primitives::edabit::EdaBit};
+use crate::{
+    ops::{compare_short, dot_product, mod2m},
+    primitives::edabit::EdaBit,
+};
 
 /// The application's side of the Planner: the hooks of `Application`, with
 /// `OpDepthInput` in place of `DepthInput` and op results in place of
@@ -123,12 +126,20 @@ impl<F: ProtocolField> std::fmt::Debug for OpResult<F> {
 pub enum Op<F: ProtocolField> {
     /// `x · y`, one round.
     Mul { x: Vec<FieldElement<F>>, y: Vec<FieldElement<F>> },
+    /// `Σ_j x[k][j] · y[k][j]` for each pair `k`, one round, at the cost of
+    /// one `Mul` gate for each pair. `x[k]` and `y[k]` have the same length;
+    /// different pairs can have different lengths.
+    DotProduct { x: Vec<Vec<FieldElement<F>>>, y: Vec<Vec<FieldElement<F>>> },
     /// `x + y`, local.
     Add { x: Vec<FieldElement<F>>, y: Vec<FieldElement<F>> },
     /// `[a < b]`, as a sharing of 0 or 1.
     Compare { a: Vec<FieldElement<F>>, b: Vec<FieldElement<F>> },
     /// `[a < c]` for public `c`.
     ComparePub { a: Vec<FieldElement<F>>, c: Vec<FieldElement<F>> },
+    /// `[a < b]` for short values `a, b` in `[0, 2^k)`, with a carry tree of
+    /// `k` bits: `1 + ⌈log₂ k⌉` rounds. `1 ≤ k ≤ p_bits − 2 − κ` (κ = 40), so
+    /// up to 19 over M61.
+    CompareShort { a: Vec<FieldElement<F>>, b: Vec<FieldElement<F>>, k: usize },
     Max { a: Vec<FieldElement<F>>, b: Vec<FieldElement<F>> },
     Min { a: Vec<FieldElement<F>>, b: Vec<FieldElement<F>> },
     /// `max(a, c)` for public `c`; `Relu(x)` is `MaxPub(x, 0)`.
@@ -167,9 +178,15 @@ pub enum Op<F: ProtocolField> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum OpType {
     Mul,
+    /// `len` is the longest vector: the engine sizes the verification of
+    /// the depth from it. An op with shorter vectors runs under a
+    /// declaration with a longer `len`.
+    DotProduct { len: usize },
     Add,
     Compare,
     ComparePub,
+    /// `k` is part of the type: the carry tree's levels depend on it.
+    CompareShort { k: usize },
     Max,
     Min,
     MaxPub,
@@ -191,7 +208,7 @@ pub enum OpType {
 /// What a field must have to run an op type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldClass {
-    /// Any protocol field: `Mul`, `Add`, `Reveal`.
+    /// Any protocol field: `Mul`, `DotProduct`, `Add`, `Reveal`.
     Any,
     /// A prime field with uniform masks in `[0, p)` and their bits: a
     /// Mersenne prime, or a prime `p = 2^p_bits_0 − 2^p_bits_1 + 1` (the
@@ -207,7 +224,7 @@ impl OpType {
     /// What a field must have to run this op type.
     pub fn field_class(self) -> FieldClass {
         match self {
-            OpType::Mul | OpType::Add | OpType::Reveal => FieldClass::Any,
+            OpType::Mul | OpType::DotProduct { .. } | OpType::Add | OpType::Reveal => FieldClass::Any,
             OpType::MaskReveal | OpType::LessThanPub | OpType::CanonicalMod2m { .. } | OpType::CanonicalMod { .. } => {
                 FieldClass::UniformMasks
             }
@@ -242,9 +259,11 @@ impl<F: ProtocolField> Op<F> {
     pub fn op_type(&self) -> OpType {
         match self {
             Op::Mul { .. } => OpType::Mul,
+            Op::DotProduct { x, y } => OpType::DotProduct { len: dot_product::gate_len(x, y) },
             Op::Add { .. } => OpType::Add,
             Op::Compare { .. } => OpType::Compare,
             Op::ComparePub { .. } => OpType::ComparePub,
+            Op::CompareShort { k, .. } => OpType::CompareShort { k: *k },
             Op::Max { .. } => OpType::Max,
             Op::Min { .. } => OpType::Min,
             Op::MaxPub { .. } => OpType::MaxPub,
@@ -266,8 +285,9 @@ impl<F: ProtocolField> Op<F> {
             Op::Mul { x, .. } | Op::Add { x, .. } | Op::Reveal { x } | Op::MaskReveal { x }
             | Op::Truncate { x, .. } | Op::FixedMul { x, .. } | Op::Mod2m { x, .. } | Op::LessThanPub { x, .. }
             | Op::CanonicalMod2m { x, .. } | Op::CanonicalMod { x, .. } => x.len(),
-            Op::Compare { a, .. } | Op::ComparePub { a, .. } | Op::Max { a, .. } | Op::Min { a, .. }
+            Op::Compare { a, .. } | Op::ComparePub { a, .. } | Op::CompareShort { a, .. } | Op::Max { a, .. } | Op::Min { a, .. }
             | Op::MaxPub { a, .. } | Op::MinPub { a, .. } => a.len(),
+            Op::DotProduct { x, .. } => x.len(),
         }
     }
 
@@ -294,6 +314,13 @@ impl<F: ProtocolField> Op<F> {
         };
         match self {
             Op::Mul { x, y } | Op::Add { x, y } => pair(x.len(), y.len(), "x, y"),
+            Op::DotProduct { x, y } => {
+                pair(x.len(), y.len(), "x, y")?;
+                match x.iter().zip(y).position(|(a, b)| a.len() != b.len()) {
+                    Some(k) => bail!("DotProduct: pair {} has vectors of length {} and {}", k, x[k].len(), y[k].len()),
+                    None => Ok(()),
+                }
+            }
             Op::Compare { a, b } | Op::Max { a, b } | Op::Min { a, b } => pair(a.len(), b.len(), "a, b"),
             Op::ComparePub { a, c } | Op::MaxPub { a, c } | Op::MinPub { a, c } => pair(a.len(), c.len(), "a, c"),
             Op::Reveal { .. } | Op::MaskReveal { .. } => Ok(()),
@@ -303,6 +330,10 @@ impl<F: ProtocolField> Op<F> {
                 Self::check_d(*d, p_bits.expect("checked above"))
             }
             Op::Mod2m { m, .. } => mod2m::check_m(*m, p_bits.expect("checked above")),
+            Op::CompareShort { a, b, k } => {
+                pair(a.len(), b.len(), "a, b")?;
+                compare_short::check_k(*k, p_bits.expect("checked above"))
+            }
             Op::LessThanPub { x, c } => pair(x.len(), c.len(), "x, c"),
             // `covers` makes the run use the declared `m`, and `Plan::compile` checked it.
             Op::CanonicalMod2m { .. } | Op::CanonicalMod { .. } => Ok(()),
@@ -325,8 +356,10 @@ impl<F: ProtocolField> std::fmt::Debug for Op<F> {
         match self {
             Op::Truncate { d, .. } | Op::FixedMul { d, .. } => write!(f, "{:?}({} elements, d={})", self.op_type(), self.len(), d),
             Op::Mod2m { m, .. } => write!(f, "Mod2m({} elements, m={})", self.len(), m),
+            Op::CompareShort { k, .. } => write!(f, "CompareShort({} elements, k={})", self.len(), k),
             Op::CanonicalMod2m { m, .. } => write!(f, "CanonicalMod2m({} elements, m={})", self.len(), m),
             Op::CanonicalMod { d, .. } => write!(f, "CanonicalMod({} elements, d={})", self.len(), d),
+            Op::DotProduct { x, y } => write!(f, "DotProduct({} elements, len={})", self.len(), dot_product::gate_len(x, y)),
             _ => write!(f, "{:?}({} elements)", self.op_type(), self.len()),
         }
     }
@@ -355,7 +388,11 @@ impl OpParams {
 
     /// True if an op with parameters `run` may run under this declaration.
     pub fn covers(&self, run: &OpParams) -> bool {
-        self.op_type == run.op_type && run.elements <= self.elements
+        let same_type = match (self.op_type, run.op_type) {
+            (OpType::DotProduct { len }, OpType::DotProduct { len: run_len }) => run_len <= len,
+            (declared, run) => declared == run,
+        };
+        same_type && run.elements <= self.elements
     }
 }
 
@@ -430,6 +467,26 @@ mod tests {
         assert!(OpDepthInput::<F>::op(0, Op::Add { x: v(1), y: v(1) }).is_err());
     }
 
+    /// Pairs need vectors of one length; different pairs need not. The
+    /// longest vector is the `len` of the type, and a declaration covers a
+    /// run with shorter vectors but not one with longer vectors.
+    #[test]
+    fn dot_product_validation_and_cover() {
+        let op = Op::<F>::DotProduct { x: vec![v(2), v(5)], y: vec![v(2), v(5)] };
+        assert!(op.validate(None, false).is_ok(), "any field");
+        assert_eq!(op.params(), OpParams::new(OpType::DotProduct { len: 5 }, 2));
+        assert_eq!(format!("{op:?}"), "DotProduct(2 elements, len=5)");
+        assert_eq!(op.params().edabits(), 0);
+        let err = Op::<F>::DotProduct { x: vec![v(2), v(5)], y: vec![v(2), v(4)] }.validate(Some(61), true).unwrap_err();
+        assert!(err.to_string().contains("pair 1 has vectors of length 5 and 4"), "{err}");
+        assert!(Op::<F>::DotProduct { x: vec![v(2)], y: vec![v(2), v(2)] }.validate(Some(61), true).is_err());
+        let declared = OpParams::new(OpType::DotProduct { len: 5 }, 3);
+        assert!(declared.covers(&OpParams::new(OpType::DotProduct { len: 1 }, 3)));
+        assert!(!declared.covers(&OpParams::new(OpType::DotProduct { len: 6 }, 1)));
+        assert!(!declared.covers(&OpParams::new(OpType::DotProduct { len: 5 }, 4)));
+        assert!(!declared.covers(&OpParams::new(OpType::Mul, 1)));
+    }
+
     /// `1 ≤ m ≤ p_bits − 1 − κ`: up to 20 at p_bits = 61, up to 86 at
     /// p_bits = 127, none at p_bits = 31, and only over a Mersenne prime
     /// field.
@@ -448,6 +505,26 @@ mod tests {
         assert_eq!(mod2m(7).params(), OpParams::new(OpType::Mod2m { m: 7 }, 2));
         assert_eq!(OpParams::new(OpType::Mod2m { m: 7 }, 5).edabits(), 5);
         assert_eq!(format!("{:?}", mod2m(7)), "Mod2m(2 elements, m=7)");
+    }
+
+    /// `1 ≤ k ≤ p_bits − 2 − κ`: up to 19 at p_bits = 61, up to 85 at
+    /// p_bits = 127, none at p_bits = 31, and only over a Mersenne prime
+    /// field.
+    #[test]
+    fn compare_short_validation() {
+        let op = |k| Op::<F>::CompareShort { a: v(2), b: v(2), k };
+        assert!(op(1).validate(Some(61), true).is_ok());
+        assert!(op(19).validate(Some(61), true).is_ok());
+        assert!(op(0).validate(Some(61), true).is_err());
+        assert!(op(20).validate(Some(61), true).unwrap_err().to_string().contains("outside 1..=19"));
+        assert!(op(85).validate(Some(127), true).is_ok());
+        assert!(op(86).validate(Some(127), true).is_err());
+        assert!(op(1).validate(Some(31), true).unwrap_err().to_string().contains("p_bits = 31"));
+        assert!(op(1).validate(None, true).unwrap_err().to_string().contains("Mersenne"));
+        assert!(Op::<F>::CompareShort { a: v(2), b: v(3), k: 4 }.validate(Some(61), true).is_err());
+        assert_eq!(op(16).params(), OpParams::new(OpType::CompareShort { k: 16 }, 2));
+        assert_eq!(op(16).params().edabits(), 2);
+        assert_eq!(format!("{:?}", op(16)), "CompareShort(2 elements, k=16)");
     }
 
     #[test]
