@@ -357,8 +357,8 @@ impl<F: ProtocolField, A: Application<F>> Context<F, A>{
         // Everything this level held has now been reduced to the three points
         // above, which are handed to `depth + 2` (a separate entry) or broadcast
         // for the final reconstruction. Free the sharings, the extended products
-        // and the polynomials; the entry, `coin_output` and the coin-toss shares
-        // stay so late coin messages for this depth are still deduped.
+        // and the polynomials; the entry, `is_coin_opened` and `coin_output`
+        // stay so late coin messages for this depth are still dropped.
         ex_compr_state.clear_level_payload();
         log::info!("Terminated compression at depth {} with size of xvector {}, yvector {} hpoint {:?}, proceeding to next depth",depth,x_points.len(),y_points.len(),h_point);
         if x_points.len() == 1{

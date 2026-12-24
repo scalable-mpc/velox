@@ -194,6 +194,41 @@ mod tests {
         assert_eq!(deser_statistical::<F>(&ser_statistical::<F>(&elem)), Some(elem));
         assert_eq!(deser_statistical::<F>(&[0u8; 3]), None);
     }
+
+    /// `t` corrupt parties that know the honest shares can choose their own so
+    /// that any `t + 1` shares open to a value of their choice. The degree
+    /// check on `2t + 1` shares refuses such an opening.
+    #[test]
+    fn corrupt_shares_cannot_choose_the_opened_value() {
+        let t = 2;
+        let points: Vec<E> = (1..=2 * t as u64 + 1).map(E::from).collect();
+        let embed = |x: &E| F::from_statistical_coeffs(std::slice::from_ref(x));
+        let evaluate = |coeffs: &[StatisticalElement<F>], x: &E| {
+            coeffs.iter().rev().fold(StatisticalElement::<F>::zero(), |sum, c| sum * embed(x) + c)
+        };
+        let coeffs = rand_row(t + 1);
+        let honest: Vec<_> = points.iter().map(|x| evaluate(&coeffs, x)).collect();
+        assert_eq!(open_statistical_sharings::<F>(points.clone(), &[honest.clone()], t), Some(vec![coeffs[0].clone()]));
+
+        // The degree-t polynomial through the honest share at points[t] and
+        // the value `chosen` at zero gives the corrupt shares.
+        let chosen = &coeffs[0] + StatisticalElement::<F>::one();
+        let mut forged = coeffs.clone();
+        forged[0] = chosen.clone();
+        forged[1] = &forged[1] - embed(&points[t]).inv().unwrap();
+        assert_eq!(evaluate(&forged, &points[t]), honest[t]);
+        let mut shares = honest;
+        for party in 0..t {
+            shares[party] = evaluate(&forged, &points[party]);
+        }
+        let from_t_plus_1: StatisticalElement<F> = fields::lagrange_coefficients_at_zero(&points[..=t])
+            .iter()
+            .zip(&shares)
+            .map(|(weight, share)| embed(weight) * share)
+            .sum();
+        assert_eq!(from_t_plus_1, chosen);
+        assert_eq!(open_statistical_sharings::<F>(points, &[shares], t), None);
+    }
 }
 
 
